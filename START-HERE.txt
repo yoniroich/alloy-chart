@@ -1,0 +1,3 @@
+Read CLAUDE.md, docs/REQUIREMENTS.md, and docs/DECISIONS.md carefully.
+
+Start Phase 1. Inspect the repository and the available references. Identify architectural risks, missing information and version compatibility constraints. Propose the architecture and implementation roadmap, including dynamic RBAC, ConfigMap assembly, Secret wiring and offline packaging. Do not implement the chart yet. Wait for architecture approval. Communicate with me in Hebrew.

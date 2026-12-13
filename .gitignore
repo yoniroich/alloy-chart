@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+kubeconfig*
+secrets.local.*
+.claude/settings.local.json
+CLAUDE.local.md
+.DS_Store
