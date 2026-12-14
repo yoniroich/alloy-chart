@@ -1,0 +1,7 @@
+# TEST FIXTURE ONLY - never packaged or shipped.
+# Mimics the naming helpers of the upstream kube-state-metrics chart so the
+# Alloy chart's Service-name contract can be tested without the approved package.
+apiVersion: v2
+name: kube-state-metrics
+version: 0.0.0
+appVersion: "0.0.0-fixture"

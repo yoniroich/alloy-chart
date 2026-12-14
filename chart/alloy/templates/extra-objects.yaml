@@ -1,0 +1,5 @@
+{{- /* Rendered as-is: no tpl evaluation of user-provided content. */ -}}
+{{- range .Values.extraObjects }}
+---
+{{ toYaml . }}
+{{- end }}

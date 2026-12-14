@@ -1,0 +1,59 @@
+// Scrape Pods that opt in with the annotation prometheus.io/scrape: "true".
+// Optional: prometheus.io/port, prometheus.io/path, prometheus.io/scheme.
+discovery.relabel "annotated_pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+    regex         = "true"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_phase"]
+    regex         = "Pending|Succeeded|Failed|Unknown"
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_init"]
+    regex         = "true"
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__address__", "__meta_kubernetes_pod_annotation_prometheus_io_port"]
+    regex         = "(.+?)(?::\\d+)?;(\\d+)"
+    replacement   = "$1:$2"
+    target_label  = "__address__"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+    regex         = "(.+)"
+    target_label  = "__metrics_path__"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scheme"]
+    regex         = "(https?)"
+    target_label  = "__scheme__"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "kubernetes-pods"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+    target_label  = "app"
+  }
+  {{- include "alloy.k8sLabelRules" (dict "root" . "container" false) | nindent 2 }}
+}
+
+prometheus.scrape "annotated_pods" {
+  targets = discovery.relabel.annotated_pods.output
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}

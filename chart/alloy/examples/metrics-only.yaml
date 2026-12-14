@@ -1,0 +1,5 @@
+# Metrics: Alloy self-monitoring + annotated Pods in the release namespace.
+metrics:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push

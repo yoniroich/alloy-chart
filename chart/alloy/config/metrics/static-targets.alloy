@@ -1,0 +1,28 @@
+{{- $m := .Values.metrics -}}
+{{- if $m.staticTargets.enabled }}
+// Static Prometheus targets.
+prometheus.scrape "static_targets" {
+  targets = [
+    {{- range $m.staticTargets.targets }}
+    {{- $l := dict "__address__" .address "job" (.job | default "static") "__metrics_path__" (.metricsPath | default "/metrics") "__scheme__" (.scheme | default "http") }}
+    {{- range $k, $v := .labels }}{{ $_ := set $l $k $v }}{{ end }}
+    {{ include "alloy.strMap" $l }},
+    {{- end }}
+  ]
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}
+{{- end }}
+{{- if $m.nodeExporter.enabled }}
+
+// Existing Node Exporters.
+prometheus.scrape "node_exporter" {
+  targets = [
+    {{- range $m.nodeExporter.targets }}
+    {"__address__" = {{ toJson . }}, "job" = "integrations/node_exporter"},
+    {{- end }}
+  ]
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}
+{{- end }}

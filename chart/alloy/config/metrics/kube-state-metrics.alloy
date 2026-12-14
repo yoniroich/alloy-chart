@@ -1,0 +1,11 @@
+// kube-state-metrics dependency. Service address derived from the release
+// name/namespace (naming contract documented in docs/dependency-management.md).
+prometheus.scrape "kube_state_metrics" {
+  targets = [{
+    "__address__" = {{ toJson (include "alloy.ksmAddress" .) }},
+    "job"         = "integrations/kubernetes/kube-state-metrics",
+  }]
+  honor_labels = true
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}

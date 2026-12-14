@@ -1,0 +1,7 @@
+# Deploys the approved kube-state-metrics dependency and scrapes it automatically.
+metrics:
+  enabled: true
+kubeStateMetrics:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push

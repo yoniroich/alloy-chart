@@ -1,0 +1,18 @@
+# Private registry mirror, pull secret, internal CA and proxy.
+global:
+  imageRegistry: registry.example.local/mirror
+  imagePullSecrets:
+    - name: example-registry
+  tls:
+    caConfigMap:
+      name: example-internal-ca
+  proxy:
+    httpsProxy: http://proxy.example.local:3128
+    noProxy: .svc,.cluster.local,10.0.0.0/8
+image:
+  registry: ""
+  digest: ""
+metrics:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push

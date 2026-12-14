@@ -1,0 +1,12 @@
+{{- $s := .Values.logs.syslog -}}
+// Syslog receiver (RFC5424).
+loki.source.syslog "syslog" {
+  listener {
+    address  = {{ toJson (printf "0.0.0.0:%d" (int $s.port)) }}
+    protocol = {{ toJson $s.protocol }}
+    labels   = {
+      job = "integrations/syslog",
+    }
+  }
+  forward_to = [loki.process.logs_common.receiver]
+}

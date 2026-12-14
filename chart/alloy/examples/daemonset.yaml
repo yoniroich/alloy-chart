@@ -1,0 +1,11 @@
+# Node-local Pod log files (requires approved read-only host access).
+controller:
+  type: daemonset
+logs:
+  enabled: true
+  pods:
+    mode: files
+  hostAccess:
+    enabled: true
+loki:
+  url: https://loki.example.com/loki/api/v1/push

@@ -1,0 +1,10 @@
+# ServiceAccount and RBAC are managed outside the chart. NOTES.txt lists the rules needed.
+serviceAccount:
+  create: false
+  name: example-alloy
+rbac:
+  mode: manual
+logs:
+  enabled: true
+loki:
+  url: https://loki.example.com/loki/api/v1/push

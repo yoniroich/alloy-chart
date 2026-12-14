@@ -1,0 +1,18 @@
+# Probes run from the Alloy Pod's network.
+metrics:
+  enabled: true
+  blackbox:
+    enabled: true
+    http:
+      targets:
+        - https://example.com
+        - https://api.example.com/health
+    tcp:
+      targets:
+        - database.example.com:5432
+    dns:
+      targets:
+        - server: 10.0.0.10:53
+          query: kubernetes.default.svc.cluster.local
+mimir:
+  url: https://mimir.example.com/api/v1/push

@@ -1,0 +1,57 @@
+{{- /*
+Exactly one workload controller is rendered, selected by controller.type.
+All three share the PodSpec from _pod.tpl.
+*/ -}}
+{{- include "alloy.validate" . -}}
+{{- $type := .Values.controller.type -}}
+{{- $kind := get (dict "deployment" "Deployment" "daemonset" "DaemonSet" "statefulset" "StatefulSet") $type -}}
+apiVersion: apps/v1
+kind: {{ $kind }}
+metadata:
+  name: {{ include "alloy.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    {{- with .Values.controller.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.controller.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if ne $type "daemonset" }}
+  replicas: {{ .Values.controller.replicas }}
+  {{- end }}
+  {{- if eq $type "statefulset" }}
+  serviceName: {{ include "alloy.fullname" . }}-headless
+  podManagementPolicy: {{ .Values.controller.podManagementPolicy }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.controller.revisionHistoryLimit }}
+  minReadySeconds: {{ .Values.controller.minReadySeconds }}
+  {{- with .Values.controller.updateStrategy }}
+  {{ ternary "strategy" "updateStrategy" (eq $type "deployment") }}:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "alloy.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- include "alloy.podMetadata" . | nindent 6 }}
+    spec:
+      {{- include "alloy.podSpec" . | nindent 6 }}
+  {{- if and (eq $type "statefulset") .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: storage
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

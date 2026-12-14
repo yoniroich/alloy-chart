@@ -1,0 +1,12 @@
+{{- $l := .Values.logs -}}
+// Pod logs tailed through the Kubernetes API (no host access).
+discovery.relabel "pod_logs" {
+  targets = discovery.kubernetes.pods.targets
+  {{- include "alloy.podLogRules" . | nindent 2 }}
+}
+
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pod_logs.output
+  forward_to = [loki.process.logs_common.receiver]
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}

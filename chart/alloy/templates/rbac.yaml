@@ -1,0 +1,102 @@
+{{- /*
+RBAC objects. Shapes by rbac.scope (only when rbac.mode=auto):
+  namespace          Role + RoleBinding in the release namespace
+  selectedNamespaces Role + RoleBinding in each listed namespace
+                     (or one shared ClusterRole / existingClusterRole bound by RoleBindings)
+  cluster            ClusterRole + ClusterRoleBinding (explicit opt-in)
+Bindings always reference the ServiceAccount in the release namespace.
+*/ -}}
+{{- if eq .Values.rbac.mode "auto" }}
+{{- $rules := include "alloy.rbacRules" . | fromYaml -}}
+{{- $nsRules := $rules.namespaced | default list -}}
+{{- $clRules := $rules.cluster | default list -}}
+{{- $scope := .Values.rbac.scope -}}
+{{- $full := include "alloy.fullname" . -}}
+{{- $clusterName := include "alloy.clusterResourceName" . -}}
+{{- $sa := include "alloy.serviceAccountName" . -}}
+{{- $existing := .Values.rbac.existingClusterRole -}}
+{{- $shared := and (eq $scope "selectedNamespaces") .Values.rbac.useSharedClusterRole -}}
+{{- if eq $scope "cluster" }}
+{{- $all := concat $nsRules $clRules }}
+{{- if $all }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+rules:
+  {{- toYaml $all | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- else if or $nsRules $existing }}
+{{- if and $shared (not $existing) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+  annotations:
+    alloy.grafana.com/usage: "bound only by namespaced RoleBindings"
+rules:
+  {{- toYaml $nsRules | nindent 2 }}
+{{- end }}
+{{- range $ns := include "alloy.rbacNamespaces" . | fromJsonArray }}
+{{- /* Release namespace in foreign-namespace names avoids collisions between releases. */}}
+{{- $objName := ternary $full $clusterName (eq $ns $.Release.Namespace) }}
+{{- if not (or $existing $shared) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $objName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "alloy.labels" $ | nindent 4 }}
+rules:
+  {{- toYaml $nsRules | nindent 2 }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $objName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "alloy.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  {{- if $existing }}
+  kind: ClusterRole
+  name: {{ $existing }}
+  {{- else if $shared }}
+  kind: ClusterRole
+  name: {{ $clusterName }}
+  {{- else }}
+  kind: Role
+  name: {{ $objName }}
+  {{- end }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}

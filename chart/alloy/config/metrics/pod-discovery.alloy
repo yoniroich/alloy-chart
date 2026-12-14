@@ -1,0 +1,52 @@
+{{- $p := .Values.metrics.podDiscovery -}}
+// Scrape Pods selected by metrics.podDiscovery.labelSelector on the named port.
+discovery.kubernetes "selected_pods" {
+  role = "pod"
+  {{- include "alloy.namespacesBlock" . | nindent 2 }}
+
+  selectors {
+    role  = "pod"
+    label = {{ toJson $p.labelSelector }}
+    {{- if eq .Values.controller.type "daemonset" }}
+    field = "spec.nodeName=" + sys.env("NODE_NAME")
+    {{- end }}
+  }
+}
+
+discovery.relabel "selected_pods" {
+  targets = discovery.kubernetes.selected_pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_port_name"]
+    regex         = {{ toJson $p.port }}
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_phase"]
+    regex         = "Pending|Succeeded|Failed|Unknown"
+    action        = "drop"
+  }
+
+  rule {
+    target_label = "__metrics_path__"
+    replacement  = {{ toJson $p.path }}
+  }
+
+  rule {
+    target_label = "__scheme__"
+    replacement  = {{ toJson $p.scheme }}
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "kubernetes-selected-pods"
+  }
+  {{- include "alloy.k8sLabelRules" (dict "root" . "container" true) | nindent 2 }}
+}
+
+prometheus.scrape "selected_pods" {
+  targets = discovery.relabel.selected_pods.output
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}

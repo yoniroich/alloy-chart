@@ -1,0 +1,11 @@
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+.idea/
+.vscode/
+# Test harness and fixtures are not part of the packaged chart.
+tests/

@@ -1,0 +1,31 @@
+apiVersion: v2
+name: alloy
+description: >-
+  Production-grade, feature-driven Grafana Alloy chart. Users enable predefined
+  telemetry capabilities with booleans; the chart builds the Alloy pipelines,
+  least-privilege RBAC, Secrets, mounts and destinations.
+type: application
+# Chart version (independent from the Alloy appVersion and from the
+# kube-state-metrics dependency version).
+version: 0.1.0
+# Development default, pending organizational image approval (see IMAGES.md).
+appVersion: "v1.22.0"
+kubeVersion: ">=1.25.0-0"
+keywords:
+  - alloy
+  - observability
+  - opentelemetry
+  - prometheus
+  - loki
+  - tempo
+sources:
+  - https://github.com/grafana/alloy
+dependencies:
+  # Optional, independently maintained kube-state-metrics chart.
+  # The organization supplies the approved package; this chart only declares
+  # the dependency and scrapes its Service. See docs/dependency-management.md.
+  - name: kube-state-metrics
+    alias: kubeStateMetrics
+    version: "0.0.0" # TODO: approved dependency version (supplied by the platform team)
+    repository: "file://../kube-state-metrics" # TODO: approved local repository path
+    condition: kubeStateMetrics.enabled

@@ -1,0 +1,76 @@
+{{- if .Values.service.enabled }}
+{{- $f := include "alloy.features" . | fromYaml }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "alloy.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+    {{- with .Values.service.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- with .Values.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.internalTrafficPolicy }}
+  internalTrafficPolicy: {{ . }}
+  {{- end }}
+  selector:
+    {{- include "alloy.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- range include "alloy.ports" . | fromYamlArray }}
+    - name: {{ .name }}
+      port: {{ .containerPort }}
+      targetPort: {{ .name }}
+      protocol: {{ .protocol }}
+      {{- if eq .name "otlp-grpc" }}
+      appProtocol: grpc
+      {{- end }}
+    {{- end }}
+{{- end }}
+{{- if or (eq .Values.controller.type "statefulset") .Values.clustering.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "alloy.fullname" . }}-{{ ternary "cluster" "headless" .Values.clustering.enabled }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "alloy.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http-metrics
+      port: {{ .Values.alloy.listenPort }}
+      targetPort: http-metrics
+      protocol: TCP
+{{- end }}
+{{- if and (eq .Values.controller.type "statefulset") .Values.clustering.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "alloy.fullname" . }}-headless
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "alloy.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "alloy.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http-metrics
+      port: {{ .Values.alloy.listenPort }}
+      targetPort: http-metrics
+      protocol: TCP
+{{- end }}

@@ -1,0 +1,22 @@
+# Metrics, logs and traces in one release, with cluster/environment labels.
+global:
+  clusterName: example-cluster
+  environment: dev
+metrics:
+  enabled: true
+  otlp:
+    enabled: true
+logs:
+  enabled: true
+  events:
+    enabled: true
+  otlp:
+    enabled: true
+traces:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+loki:
+  url: https://loki.example.com/loki/api/v1/push
+tempo:
+  endpoint: tempo.example.com:4317

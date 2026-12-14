@@ -1,0 +1,37 @@
+{{- $h := .Values.host -}}
+{{- $map := dict "cpu" (list "cpu") "memory" (list "meminfo") "disk" (list "diskstats") "filesystem" (list "filesystem") "network" (list "netdev") "loadAverage" (list "loadavg") "os" (list "os" "uname") "processes" (list "processes") -}}
+{{- $collectors := list -}}
+{{- range $k := keys $map | sortAlpha }}{{ if index $h $k }}{{ $collectors = concat $collectors (index $map $k) }}{{ end }}{{ end -}}
+// Host metrics from the node's /proc, /sys and / (read-only hostPath mounts).
+prometheus.exporter.unix "host" {
+  procfs_path    = "/host/proc"
+  sysfs_path     = "/host/sys"
+  rootfs_path    = "/host/root"
+  set_collectors = {{ include "alloy.strList" $collectors }}
+  {{- if $h.filesystem }}
+
+  filesystem {
+    mount_points_exclude = "^/(dev|proc|run|sys|host|var/lib/docker/.+|var/lib/kubelet/.+|var/lib/containers/.+)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tmpfs|tracefs)$"
+  }
+  {{- end }}
+}
+
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = sys.env("NODE_NAME")
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/unix"
+  }
+}
+
+prometheus.scrape "host" {
+  targets = discovery.relabel.host.output
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+}

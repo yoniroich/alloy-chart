@@ -1,0 +1,12 @@
+# Scrape a kube-state-metrics instance that is already running (not deployed here).
+metrics:
+  enabled: true
+  staticTargets:
+    enabled: true
+    targets:
+      - job: integrations/kubernetes/kube-state-metrics
+        address: kube-state-metrics.monitoring.svc:8080
+kubeStateMetrics:
+  enabled: false
+mimir:
+  url: https://mimir.example.com/api/v1/push

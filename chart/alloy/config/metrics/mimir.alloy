@@ -1,0 +1,70 @@
+{{- $m := include "alloy.destinationTls" (dict "root" . "dest" "mimir") | fromYaml -}}
+{{- $headers := include "alloy.headers" (dict "root" . "dest" "mimir" "withTenant" true) -}}
+{{- $fl := .Values.metrics.filtering -}}
+{{- $rc := .Values.metrics.reduceCardinality -}}
+// Metrics hub: every metrics source forwards here. Filtering and cardinality
+// reduction are applied once, then samples are written to Mimir.
+prometheus.relabel "metrics_common" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+  {{- if and $fl.enabled $fl.allowlist }}
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = {{ toJson (join "|" $fl.allowlist) }}
+    action        = "keep"
+  }
+  {{- end }}
+  {{- if and $fl.enabled $fl.denylist }}
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = {{ toJson (join "|" $fl.denylist) }}
+    action        = "drop"
+  }
+  {{- end }}
+  {{- if and $rc.enabled $rc.dropLabels }}
+
+  rule {
+    regex  = {{ toJson (join "|" $rc.dropLabels) }}
+    action = "labeldrop"
+  }
+  {{- end }}
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url            = {{ toJson .Values.mimir.url }}
+    remote_timeout = {{ toJson .Values.mimir.remoteTimeout }}
+    {{- with $headers }}
+    headers        = {{ . | nindent 4 | trim }}
+    {{- end }}
+    {{- if or .Values.global.proxy.httpProxy .Values.global.proxy.httpsProxy }}
+    proxy_from_environment = true
+    {{- end }}
+    {{- if eq $m.authType "basic" }}
+
+    basic_auth {
+      username = sys.env("MIMIR_AUTH_USERNAME")
+      password = sys.env("MIMIR_AUTH_PASSWORD")
+    }
+    {{- else if eq $m.authType "bearer" }}
+    bearer_token = sys.env("MIMIR_AUTH_TOKEN")
+    {{- end }}
+    {{- if include "alloy.hasTlsAttrs" $m }}
+
+    tls_config {
+      {{- include "alloy.tlsAttrs" $m | nindent 6 }}
+    }
+    {{- end }}
+
+    queue_config {
+      capacity             = {{ int .Values.mimir.queue.capacity }}
+      max_shards           = {{ int .Values.mimir.queue.maxShards }}
+      max_samples_per_send = {{ int .Values.mimir.queue.maxSamplesPerSend }}
+    }
+  }
+  {{- with include "alloy.externalLabels" . }}
+
+  {{ . }}
+  {{- end }}
+}

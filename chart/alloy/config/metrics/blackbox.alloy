@@ -1,0 +1,57 @@
+{{- $b := .Values.metrics.blackbox -}}
+{{- $f := include "alloy.features" . | fromYaml -}}
+{{- $httpTls := dict "insecure_skip_verify" $b.http.insecureSkipVerify -}}
+{{- if $f.needsGlobalCaMount }}{{ $_ := set $httpTls "ca_file" "/etc/alloy/certs/global/ca.crt" }}{{ end -}}
+{{- $http := dict "preferred_ip_protocol" "ip4" "tls_config" $httpTls -}}
+{{- if $b.http.validStatusCodes }}{{ $_ := set $http "valid_status_codes" $b.http.validStatusCodes }}{{ end -}}
+{{- $modules := dict
+      "http_2xx" (dict "prober" "http" "timeout" $b.timeout "http" $http)
+      "tcp_connect" (dict "prober" "tcp" "timeout" $b.timeout "tcp" (dict "preferred_ip_protocol" "ip4")) -}}
+{{- range $i, $t := $b.dns.targets }}
+{{- $_ := set $modules (printf "dns_%d" $i) (dict "prober" "dns" "timeout" $b.timeout "dns" (dict "query_name" $t.query "query_type" ($t.queryType | default "A") "preferred_ip_protocol" "ip4")) }}
+{{- end -}}
+// Blackbox probes run from the network perspective of the Alloy Pod.
+prometheus.exporter.blackbox "probes" {
+  config = {{ toJson (toYaml (dict "modules" $modules)) }}
+  {{- range $i, $t := $b.http.targets }}
+
+  target {
+    name    = {{ toJson (printf "http_%d" $i) }}
+    address = {{ toJson $t }}
+    module  = "http_2xx"
+  }
+  {{- end }}
+  {{- range $i, $t := $b.tcp.targets }}
+
+  target {
+    name    = {{ toJson (printf "tcp_%d" $i) }}
+    address = {{ toJson $t }}
+    module  = "tcp_connect"
+  }
+  {{- end }}
+  {{- range $i, $t := $b.dns.targets }}
+
+  target {
+    name    = {{ toJson (printf "dns_%d" $i) }}
+    address = {{ toJson $t.server }}
+    module  = {{ toJson (printf "dns_%d" $i) }}
+  }
+  {{- end }}
+}
+
+discovery.relabel "blackbox" {
+  targets = prometheus.exporter.blackbox.probes.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/blackbox"
+  }
+}
+
+prometheus.scrape "blackbox" {
+  targets         = discovery.relabel.blackbox.output
+  scrape_interval = {{ toJson $b.interval }}
+  scrape_timeout  = {{ toJson $b.timeout }}
+  forward_to      = [prometheus.relabel.metrics_common.receiver]
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}

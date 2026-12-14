@@ -1,0 +1,25 @@
+// systemd journal of the node (DaemonSet, read-only hostPath).
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "node" {
+  path          = {{ toJson (printf "%s/journal" (trimSuffix "/" .Values.logs.hostAccess.rootPath)) }}
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = {
+    job  = "integrations/node/journal",
+    node = sys.env("NODE_NAME"),
+  }
+  forward_to    = [loki.process.logs_common.receiver]
+}

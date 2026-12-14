@@ -1,0 +1,26 @@
+# Shared internal CA + per-destination client certificates (existing Secrets),
+# plus mutual TLS on the inbound OTLP receiver.
+global:
+  tls:
+    caSecret:
+      name: example-internal-ca
+metrics:
+  enabled: true
+traces:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+  tls:
+    secret:
+      name: example-mimir-client-cert
+tempo:
+  endpoint: tempo.example.com:4317
+  tls:
+    secret:
+      name: example-tempo-client-cert
+otlp:
+  tls:
+    enabled: true
+    clientAuth: true
+    secret:
+      name: example-otlp-server-cert

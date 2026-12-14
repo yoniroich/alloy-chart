@@ -1,0 +1,29 @@
+// Alloy self-monitoring (export, queue, scrape and component health metrics).
+// Not clustered: every replica reports its own metrics.
+prometheus.exporter.self "alloy" {}
+
+discovery.relabel "self_monitoring" {
+  targets = prometheus.exporter.self.alloy.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = sys.env("POD_NAME")
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/alloy"
+  }
+  {{- if .Values.enrichment.namespace }}
+
+  rule {
+    target_label = "namespace"
+    replacement  = sys.env("POD_NAMESPACE")
+  }
+  {{- end }}
+}
+
+prometheus.scrape "self_monitoring" {
+  targets = discovery.relabel.self_monitoring.output
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+}

@@ -1,0 +1,5 @@
+# Logs: Pod logs of the release namespace through the Kubernetes API.
+logs:
+  enabled: true
+loki:
+  url: https://loki.example.com/loki/api/v1/push

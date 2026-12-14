@@ -1,0 +1,14 @@
+# StatefulSet with a persistent volume for the WAL and positions.
+controller:
+  type: statefulset
+persistence:
+  enabled: true
+  size: 5Gi
+metrics:
+  enabled: true
+logs:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+loki:
+  url: https://loki.example.com/loki/api/v1/push

@@ -1,0 +1,60 @@
+{{- $k := .Values.metrics.kubelet -}}
+{{- $proxy := eq $k.accessMode "apiserverProxy" -}}
+// Kubelet / cAdvisor metrics (cluster-scoped: requires rbac.scope=cluster).
+discovery.kubernetes "nodes" {
+  role = "node"
+  {{- include "alloy.nodeSelectorBlock" (dict "root" . "role" "node" "field" "metadata.name") | nindent 2 }}
+}
+{{- range $name := list "kubelet" "cadvisor" }}
+{{- if index $.Values.metrics $name "enabled" }}
+
+discovery.relabel {{ toJson $name }} {
+  targets = discovery.kubernetes.nodes.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_node_name"]
+    target_label  = "node"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = {{ toJson (printf "integrations/kubernetes/%s" $name) }}
+  }
+  {{- if $proxy }}
+
+  rule {
+    target_label = "__address__"
+    replacement  = "kubernetes.default.svc:443"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_node_name"]
+    regex         = "(.+)"
+    replacement   = {{ toJson (printf "/api/v1/nodes/${1}/proxy/metrics%s" (ternary "/cadvisor" "" (eq $name "cadvisor"))) }}
+    target_label  = "__metrics_path__"
+  }
+  {{- else if eq $name "cadvisor" }}
+
+  rule {
+    target_label = "__metrics_path__"
+    replacement  = "/metrics/cadvisor"
+  }
+  {{- end }}
+}
+
+prometheus.scrape {{ toJson $name }} {
+  targets           = discovery.relabel.{{ $name }}.output
+  scheme            = "https"
+  bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+  {{- include "alloy.scrapeDefaults" $ | nindent 2 }}
+
+  tls_config {
+    ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+    {{- if and (not $proxy) $k.insecureSkipVerify }}
+    insecure_skip_verify = true
+    {{- end }}
+  }
+  {{- include "alloy.componentClustering" $ | nindent 2 }}
+}
+{{- end }}
+{{- end }}

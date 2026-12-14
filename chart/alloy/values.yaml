@@ -1,0 +1,714 @@
+# =============================================================================
+# Grafana Alloy chart - values reference
+#
+# Most users only need:
+#   1. One or more top-level signals: metrics / logs / traces / host
+#   2. The matching destination URL: mimir / loki / tempo
+#
+# Everything else has safe, documented defaults. The chart builds the Alloy
+# configuration, RBAC, Secrets, volumes and ports from the enabled features.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Global settings shared by every destination and pipeline.
+# -----------------------------------------------------------------------------
+global:
+  # Value of the "cluster" label / k8s.cluster.name attribute. When empty, no
+  # cluster label is added (never an empty label). Set requireClusterName=true
+  # to make an empty value a rendering error.
+  clusterName: ""
+  requireClusterName: false
+  # Value of the "environment" label / deployment.environment.name attribute.
+  environment: ""
+  # Default tenant (X-Scope-OrgID) for Mimir, Loki and Tempo. A destination's
+  # own tenantId overrides it.
+  tenantId: ""
+  # Extra labels added to every Kubernetes object created by this chart.
+  labels: {}
+  # Registry prefix applied to the Alloy image when image.registry is empty.
+  imageRegistry: ""
+  # Pull secrets for the Alloy Pod, e.g. [{name: my-registry}].
+  imagePullSecrets: []
+  # Shared outbound CA for Mimir, Loki, Tempo and HTTPS blackbox probes.
+  # Precedence: destination CA override -> this shared CA -> system trust.
+  tls:
+    # Existing Secret holding the CA certificate.
+    caSecret:
+      name: ""
+      key: ca.crt
+    # Existing ConfigMap holding the CA certificate (used if caSecret is empty).
+    caConfigMap:
+      name: ""
+      key: ca.crt
+  # Outbound proxy for destinations. Rendered as HTTP_PROXY/HTTPS_PROXY/NO_PROXY.
+  proxy:
+    httpProxy: ""
+    httpsProxy: ""
+    noProxy: ""
+
+nameOverride: ""
+fullnameOverride: ""
+
+# -----------------------------------------------------------------------------
+# Image (Alloy is also reused for the config validation init container).
+# -----------------------------------------------------------------------------
+image:
+  # Registry may contain extra path segments, e.g. registry.local/mirror/docker.io
+  registry: docker.io
+  repository: grafana/alloy
+  # Defaults to the chart appVersion. Never use "latest".
+  tag: ""
+  # Optional digest (sha256:...). When set it is appended to the reference.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Set to true on OpenShift. The chart then omits runAsUser/runAsGroup/fsGroup so
+# the restricted SCC can assign an arbitrary UID. On plain Kubernetes the chart
+# runs as the image's built-in non-root user (UID/GID 473, see alloy.runAsUser).
+openshift:
+  enabled: false
+
+# -----------------------------------------------------------------------------
+# Workload controller. Exactly one controller is rendered.
+# -----------------------------------------------------------------------------
+controller:
+  # deployment | daemonset | statefulset
+  type: deployment
+  # Ignored for daemonset.
+  replicas: 1
+  labels: {}
+  annotations: {}
+  # Deployment: RollingUpdate/Recreate; DaemonSet/StatefulSet: RollingUpdate/OnDelete.
+  updateStrategy: {}
+  minReadySeconds: 0
+  revisionHistoryLimit: 10
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: 30
+  dnsPolicy: ""
+  dnsConfig: {}
+  hostAliases: []
+  # StatefulSet only.
+  podManagementPolicy: Parallel
+
+# -----------------------------------------------------------------------------
+# Alloy process settings.
+# -----------------------------------------------------------------------------
+alloy:
+  logLevel: info
+  logFormat: logfmt
+  # HTTP server (UI, /metrics, health). Kept private: never exposed by Ingress/Route.
+  listenPort: 12345
+  # Minimum stability level of Alloy features. Keep generally-available unless a
+  # feature you explicitly need documents otherwise.
+  stabilityLevel: generally-available
+  # Anonymous usage reporting to Grafana is disabled by default (air-gapped).
+  disableReporting: true
+  # Default non-root UID/GID used on plain Kubernetes (the image's "alloy" user).
+  runAsUser: 473
+  runAsGroup: 473
+  extraArgs: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    # A memory limit lets the OTLP memory limiter use percentages of the container limit.
+    memory: 1Gi
+
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+probes:
+  readiness:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  liveness:
+    enabled: false
+    initialDelaySeconds: 30
+    periodSeconds: 30
+    timeoutSeconds: 5
+    failureThreshold: 5
+  startup:
+    enabled: false
+    periodSeconds: 10
+    failureThreshold: 30
+
+lifecycle: {}
+
+# -----------------------------------------------------------------------------
+# Configuration validation and reload.
+# -----------------------------------------------------------------------------
+configValidation:
+  # Runs "alloy validate" in an init container using the same Alloy image.
+  enabled: true
+
+configReload:
+  # checksum: Pod template annotations change when the generated config or
+  # chart-managed Secrets change, triggering a rollout.
+  # none: no checksum annotations.
+  strategy: checksum
+
+# -----------------------------------------------------------------------------
+# ServiceAccount and RBAC
+# -----------------------------------------------------------------------------
+serviceAccount:
+  create: true
+  # Existing ServiceAccount name when create=false (defaults to the fullname).
+  name: ""
+  annotations: {}
+  labels: {}
+  # auto: mount the API token only when an enabled feature calls the Kubernetes API.
+  # true / false: force.
+  automountToken: auto
+
+rbac:
+  # auto: chart creates the least-privilege RBAC calculated from enabled features.
+  # manual: chart creates no RBAC; NOTES.txt lists the required rules.
+  # disabled: chart creates no RBAC and prints nothing.
+  mode: auto
+  # namespace: only the release namespace (default, no cluster-scoped objects)
+  # selectedNamespaces: only the namespaces listed below
+  # cluster: whole cluster (ClusterRole + ClusterRoleBinding, explicit opt-in)
+  scope: namespace
+  namespaces: []
+  # selectedNamespaces only: put the namespaced rules in one ClusterRole bound by
+  # per-namespace RoleBindings (instead of one Role per namespace).
+  useSharedClusterRole: false
+  # Bind this existing ClusterRole with RoleBindings in each watched namespace
+  # instead of generating namespaced rules.
+  existingClusterRole: ""
+  # Required for features that read cluster-scoped resources (nodes).
+  allowClusterResources: false
+  # Required for nodes/proxy (kubelet scraping through the API server proxy).
+  allowNodeProxy: false
+  # Extra namespaced rules for custom extraConfig components.
+  extraRules: []
+  # Extra cluster-scoped rules. Requires scope=cluster.
+  extraClusterRules: []
+
+# -----------------------------------------------------------------------------
+# Destinations. Only the destinations required by enabled signals are rendered.
+#
+# Shared structure:
+#   tenantId         X-Scope-OrgID (overrides global.tenantId)
+#   headers          non-sensitive static headers
+#   secretHeaders    sensitive headers read from Secrets:
+#                      - name: X-Api-Key
+#                        secretName: my-secret   # existing Secret
+#                        key: api-key
+#   auth             none | basic | bearer
+#   tls              outbound TLS (see docs/tls-and-secrets.md)
+# -----------------------------------------------------------------------------
+mimir:
+  url: ""
+  tenantId: ""
+  headers: {}
+  secretHeaders: []
+  remoteTimeout: 30s
+  auth: &defaultAuth
+    type: none
+    # Existing Secret with the credentials (recommended for production).
+    existingSecret: ""
+    keys:
+      username: username
+      password: password
+      token: token
+    # Inline values; the chart then creates a Secret. Values end up in Helm
+    # release history - prefer existingSecret in production.
+    username: ""
+    password: ""
+    token: ""
+  tls: &defaultTls
+    enabled: true
+    insecureSkipVerify: false
+    serverName: ""
+    # Destination CA override (takes precedence over global.tls).
+    caSecret:
+      name: ""
+      key: ca.crt
+    caConfigMap:
+      name: ""
+      key: ca.crt
+    # Client certificate / key (and optionally CA) for this destination only.
+    # Client credentials are never inherited from other destinations.
+    secret:
+      # true: create the Secret from the inline ca/cert/key values below.
+      create: false
+      # Existing Secret name (create=false) or override of the generated name.
+      name: ""
+      ca: ""
+      cert: ""
+      key: ""
+      # Key names inside an existing Secret. An empty name means "not present".
+      keys:
+        ca: ""
+        cert: tls.crt
+        key: tls.key
+  queue:
+    capacity: 10000
+    maxShards: 50
+    maxSamplesPerSend: 2000
+
+loki:
+  url: ""
+  tenantId: ""
+  headers: {}
+  secretHeaders: []
+  timeout: 10s
+  auth: *defaultAuth
+  tls: *defaultTls
+  batchWait: 1s
+  batchSize: 1MiB
+
+tempo:
+  # host:port for gRPC, or a full URL for HTTP.
+  endpoint: ""
+  # grpc | http
+  protocol: grpc
+  # Plain-text connection without TLS (gRPC only). Never the default.
+  insecure: false
+  tenantId: ""
+  headers: {}
+  secretHeaders: []
+  timeout: 10s
+  auth: *defaultAuth
+  tls: *defaultTls
+
+# -----------------------------------------------------------------------------
+# Metadata enrichment
+# -----------------------------------------------------------------------------
+enrichment:
+  cluster: true
+  environment: true
+  namespace: true
+  pod: true
+  container: true
+  node: true
+  # Static labels added to all metrics and logs (Prometheus/Loki external labels).
+  extraLabels: {}
+  # Static resource attributes added to OTLP telemetry (only where missing).
+  extraAttributes: {}
+
+# -----------------------------------------------------------------------------
+# METRICS -> Mimir
+# -----------------------------------------------------------------------------
+metrics:
+  enabled: false
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+
+  # Alloy's own metrics.
+  selfMonitoring:
+    enabled: true
+
+  # Pods annotated with prometheus.io/scrape: "true" (plus optional
+  # prometheus.io/port, prometheus.io/path, prometheus.io/scheme).
+  annotationDiscovery:
+    enabled: true
+
+  # Services annotated with prometheus.io/scrape: "true"; their endpoints are
+  # scraped. Endpoints of Pods already selected by annotationDiscovery are skipped.
+  serviceDiscovery:
+    enabled: false
+
+  # Pods selected by an explicit label selector (no annotation needed).
+  podDiscovery:
+    enabled: false
+    labelSelector: ""
+    port: metrics
+    path: /metrics
+    scheme: http
+
+  # Prometheus Operator ServiceMonitor / PodMonitor resources (CRDs must exist;
+  # the chart never installs Prometheus Operator).
+  serviceMonitor:
+    enabled: false
+  podMonitor:
+    enabled: false
+  # Fail rendering when the monitoring.coreos.com/v1 API is not reported by the
+  # cluster. Disable for offline/GitOps rendering without --api-versions.
+  operatorCrdCheck: true
+
+  # Kubelet and cAdvisor need cluster-scoped access (nodes). They require
+  # rbac.scope=cluster and rbac.allowClusterResources=true.
+  kubelet:
+    enabled: false
+    # direct: scrape https://<node>:10250 (needs nodes/metrics)
+    # apiserverProxy: through the API server (needs nodes/proxy, allowNodeProxy)
+    accessMode: direct
+    insecureSkipVerify: false
+  cadvisor:
+    enabled: false
+
+  # Scrape the bundled kube-state-metrics dependency (see top-level
+  # kubeStateMetrics.enabled). Nothing to configure here.
+
+  # Existing Node Exporters reachable over the network.
+  nodeExporter:
+    enabled: false
+    targets: []   # ["10.0.0.5:9100"]
+
+  staticTargets:
+    enabled: false
+    targets: []
+    # - job: my-app
+    #   address: my-app.example.svc:8080
+    #   metricsPath: /metrics
+    #   scheme: http
+    #   labels: {team: example}
+
+  blackbox:
+    enabled: false
+    interval: 60s
+    timeout: 10s
+    http:
+      targets: []
+      validStatusCodes: []   # empty = any 2xx
+      insecureSkipVerify: false
+    tcp:
+      targets: []
+    dns:
+      # - server: 10.0.0.10:53
+      #   query: kubernetes.default.svc.cluster.local
+      #   queryType: A
+      targets: []
+
+  # Receive OTLP metrics on the shared OTLP receiver and send them to Mimir.
+  otlp:
+    enabled: false
+
+  filtering:
+    enabled: false
+    # Regular expressions matched against the metric name.
+    allowlist: []
+    denylist: []
+
+  reduceCardinality:
+    enabled: false
+    dropLabels:
+      - pod_template_hash
+      - controller_revision_hash
+      - uid
+
+# -----------------------------------------------------------------------------
+# kube-state-metrics dependency (independently managed chart).
+# When enabled the dependency is deployed and Alloy scrapes its Service at
+#   <release>-kube-state-metrics.<release-namespace>.svc:8080
+# (see docs/dependency-management.md for the naming contract).
+# -----------------------------------------------------------------------------
+kubeStateMetrics:
+  enabled: false
+  # Naming contract: pins the dependency's chart name so its Service name does not
+  # follow the alias. Keep unless the approved chart uses a different convention.
+  nameOverride: kube-state-metrics
+
+# -----------------------------------------------------------------------------
+# LOGS -> Loki
+# -----------------------------------------------------------------------------
+logs:
+  enabled: false
+
+  pods:
+    enabled: true
+    # kubernetesApi: tail logs through the API (no host access)
+    # files: read /var/log/pods on the node (daemonset + logs.hostAccess)
+    mode: kubernetesApi
+
+  events:
+    enabled: false
+
+  journal:
+    enabled: false
+
+  files:
+    enabled: false
+    # Host paths/globs under hostAccess.rootPath, e.g. /var/log/messages
+    paths: []
+
+  syslog:
+    enabled: false
+    port: 1514
+    # tcp | udp
+    protocol: tcp
+
+  # Receive OTLP logs on the shared OTLP receiver and send them to Loki.
+  otlp:
+    enabled: false
+
+  # Explicit approval for node-local file access (files mode, journal, files).
+  hostAccess:
+    enabled: false
+    # Root directory mounted read-only from the host.
+    rootPath: /var/log
+
+  processing:
+    json:
+      enabled: false
+      # Optional JSON field used as the log timestamp (RFC3339).
+      timestampField: ""
+    multiline:
+      enabled: false
+      firstLineRegex: '^(\d{4}-\d{2}-\d{2}|\[|\{)'
+      maxWaitTime: 3s
+    extractLogLevel:
+      enabled: true
+    dropDebug:
+      enabled: false
+    dropEmpty:
+      enabled: true
+    maskSensitiveData:
+      enabled: false
+      # Values of these keys are replaced with ***** (key=value / "key":"value").
+      keys:
+        - password
+        - passwd
+        - secret
+        - token
+        - api_key
+        - apikey
+        - authorization
+    # Keep trace_id as Loki structured metadata (requires Loki 3 / schema v13).
+    traceCorrelation:
+      enabled: false
+
+  # Regular expressions.
+  excludeContainers: []
+  excludePods: []
+
+# -----------------------------------------------------------------------------
+# TRACES -> Tempo (OTLP receiver -> processors -> exporter)
+# -----------------------------------------------------------------------------
+traces:
+  enabled: false
+
+  # Adds k8s.* attributes from the Kubernetes API (needs pods/replicasets read).
+  kubernetesAttributes:
+    enabled: false
+
+  # How k8s.namespace.name is set on incoming OTLP data (only where missing):
+  # release | static | kubernetes | passthrough | disabled
+  namespace:
+    mode: passthrough
+    value: ""
+
+  memoryLimiter:
+    enabled: true
+    limitPercentage: 80
+    spikeLimitPercentage: 20
+
+  batch:
+    enabled: true
+
+  transform:
+    enabled: true
+    # Span attributes removed before export.
+    removeAttributes:
+      - http.request.header.authorization
+      - http.request.header.cookie
+
+  filtering:
+    enabled: false
+    # Drop spans whose url.path / http.target / http.route matches exactly.
+    dropHttpPaths:
+      - /health
+      - /healthz
+      - /ready
+      - /readyz
+      - /metrics
+
+  sampling:
+    enabled: false
+    percentage: 100
+
+  # Tail sampling needs all spans of a trace on one instance: single replica only.
+  tailSampling:
+    enabled: false
+    decisionWait: 10s
+    keepErrors: true
+    latencyThresholdMs: 2000
+    baselinePercentage: 10
+
+  retry:
+    enabled: true
+  queue:
+    enabled: true
+    size: 1000
+
+# -----------------------------------------------------------------------------
+# Shared OTLP receiver (rendered only when traces, metrics.otlp or logs.otlp is on).
+# -----------------------------------------------------------------------------
+otlp:
+  grpc:
+    enabled: true
+    port: 4317
+  http:
+    enabled: true
+    port: 4318
+  # Inbound (server-side) TLS, separate from outbound destination TLS.
+  tls:
+    enabled: false
+    secret:
+      create: false
+      name: ""
+      cert: ""
+      key: ""
+      ca: ""
+      keys:
+        cert: tls.crt
+        key: tls.key
+        ca: ca.crt
+    # Require client certificates signed by the CA (mutual TLS).
+    clientAuth: false
+
+# -----------------------------------------------------------------------------
+# HOST monitoring (embedded unix exporter) -> Mimir
+# -----------------------------------------------------------------------------
+host:
+  enabled: false
+  cpu: true
+  memory: true
+  disk: true
+  filesystem: true
+  # Host network interfaces are only visible with hostNetwork.
+  network: false
+  loadAverage: true
+  os: true
+  processes: false
+  # Explicit approval for read-only hostPath mounts of /proc, /sys and /.
+  hostAccess:
+    enabled: false
+    # Required for host.network=true.
+    hostNetwork: false
+
+# -----------------------------------------------------------------------------
+# Clustering (distributes scraping and API log tailing across replicas).
+# -----------------------------------------------------------------------------
+clustering:
+  enabled: false
+  port: 12345
+
+# -----------------------------------------------------------------------------
+# Persistence for the Alloy storage path (WAL, positions, queues).
+# -----------------------------------------------------------------------------
+persistence:
+  enabled: false
+  size: 5Gi
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  # Deployment: use an existing PVC instead of creating one.
+  existingClaim: ""
+  # DaemonSet: node-local host directory (explicit opt-in, required for daemonset).
+  hostPath: ""
+  mountPath: /var/lib/alloy/data
+
+# -----------------------------------------------------------------------------
+# Networking
+# -----------------------------------------------------------------------------
+service:
+  enabled: true
+  type: ClusterIP
+  annotations: {}
+  labels: {}
+  # Only for type LoadBalancer/NodePort.
+  externalTrafficPolicy: ""
+  internalTrafficPolicy: ""
+
+# Ingress for the OTLP HTTP receiver only (never the management endpoint).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # otlp-http | otlp-grpc
+  port: otlp-http
+  hosts: []
+  # - host: otlp.example.com
+  #   paths:
+  #     - path: /
+  #       pathType: Prefix
+  tls: []
+
+# OpenShift Route for the OTLP receiver.
+route:
+  enabled: false
+  host: ""
+  # edge | passthrough | reencrypt
+  termination: edge
+  port: otlp-http
+  annotations: {}
+
+networkPolicy:
+  enabled: false
+  # Extra ingress "from" peers allowed to reach receiver ports. Empty = any source.
+  ingressFrom: []
+  # Egress rules (NetworkPolicyEgressRule list) for destinations. When empty,
+  # egress is not restricted. When set, DNS and (if needed) the Kubernetes API
+  # rules below are added automatically.
+  egress: []
+  dns:
+    ports: [53]
+  kubeApi:
+    # CIDRs and ports of the Kubernetes API server (needed when restricting egress).
+    cidrs: []
+    ports: [443, 6443]
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: 1
+
+# -----------------------------------------------------------------------------
+# Generic Secrets (independent from mounting)
+# -----------------------------------------------------------------------------
+extraSecrets: {}
+#  example-one:
+#    type: Opaque
+#    labels: {}
+#    annotations: {}
+#    immutable: false
+#    stringData:
+#      username: ""
+
+# Additional Secret mounts for advanced use (kept separate from destination TLS).
+extraSecretMounts: []
+#  - name: custom-certs
+#    secretName: example-one
+#    mountPath: /etc/alloy/extra/custom
+#    items: []
+
+# -----------------------------------------------------------------------------
+# Escape hatches (not needed for standard scenarios)
+# -----------------------------------------------------------------------------
+env: []
+envFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+extraContainers: []
+initContainers: []
+# Extra container + Service ports: [{name, port, protocol}]
+extraPorts: []
+# Raw Kubernetes objects rendered as-is (no templating).
+extraObjects: []
+# Raw Alloy configuration appended to the generated config (no templating).
+# Components here must not reuse chart component labels. RBAC for them must be
+# declared in rbac.extraRules / rbac.extraClusterRules.
+extraConfig: ""

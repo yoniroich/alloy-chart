@@ -1,0 +1,20 @@
+# Cluster-wide monitoring including kubelet and cAdvisor (explicit opt-in).
+global:
+  clusterName: example-cluster
+rbac:
+  scope: cluster
+  allowClusterResources: true
+clustering:
+  enabled: true
+controller:
+  replicas: 2
+metrics:
+  enabled: true
+  serviceDiscovery:
+    enabled: true
+  kubelet:
+    enabled: true
+  cadvisor:
+    enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push

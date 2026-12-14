@@ -1,0 +1,9 @@
+# Kubernetes Events of the release namespace, without Pod logs.
+logs:
+  enabled: true
+  pods:
+    enabled: false
+  events:
+    enabled: true
+loki:
+  url: https://loki.example.com/loki/api/v1/push

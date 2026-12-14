@@ -1,0 +1,13 @@
+# Explicit namespace scope (the default): Role + RoleBinding in the release namespace only.
+rbac:
+  scope: namespace
+metrics:
+  enabled: true
+  serviceDiscovery:
+    enabled: true
+logs:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+loki:
+  url: https://loki.example.com/loki/api/v1/push

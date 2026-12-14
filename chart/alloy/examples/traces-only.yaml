@@ -1,0 +1,5 @@
+# Traces: OTLP receiver (gRPC 4317, HTTP 4318) -> Tempo. No Kubernetes API access.
+traces:
+  enabled: true
+tempo:
+  endpoint: tempo.example.com:4317

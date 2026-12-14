@@ -1,0 +1,11 @@
+# Node metrics from every node (DaemonSet + approved read-only host access).
+controller:
+  type: daemonset
+host:
+  enabled: true
+  network: true
+  hostAccess:
+    enabled: true
+    hostNetwork: true
+mimir:
+  url: https://mimir.example.com/api/v1/push

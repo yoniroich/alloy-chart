@@ -1,0 +1,21 @@
+{{- $f := include "alloy.features" . | fromYaml -}}
+// Prometheus Operator CRDs (the CRDs must already exist in the cluster).
+{{- if $f.capabilities.serviceMonitor }}
+prometheus.operator.servicemonitors "default" {
+  forward_to = [prometheus.relabel.metrics_common.receiver]
+  {{- if $f.namespaces }}
+  namespaces = {{ include "alloy.strList" $f.namespaces }}
+  {{- end }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}
+{{- end }}
+{{- if $f.capabilities.podMonitor }}
+
+prometheus.operator.podmonitors "default" {
+  forward_to = [prometheus.relabel.metrics_common.receiver]
+  {{- if $f.namespaces }}
+  namespaces = {{ include "alloy.strList" $f.namespaces }}
+  {{- end }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}
+{{- end }}

@@ -1,0 +1,28 @@
+// Pod logs read from node-local files (DaemonSet, read-only hostPath).
+discovery.relabel "pod_log_files" {
+  targets = discovery.kubernetes.pods.targets
+  {{- include "alloy.podLogRules" . | nindent 2 }}
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_uid", "__meta_kubernetes_pod_container_name"]
+    separator     = "/"
+    replacement   = {{ toJson (printf "%s/pods/*$1/*.log" (trimSuffix "/" .Values.logs.hostAccess.rootPath)) }}
+    target_label  = "__path__"
+  }
+}
+
+local.file_match "pod_logs" {
+  path_targets = discovery.relabel.pod_log_files.output
+}
+
+loki.source.file "pods" {
+  targets    = local.file_match.pod_logs.targets
+  forward_to = [loki.process.pod_files.receiver]
+}
+
+// Container runtime (CRI) log format.
+loki.process "pod_files" {
+  forward_to = [loki.process.logs_common.receiver]
+
+  stage.cri {}
+}

@@ -1,0 +1,46 @@
+{{- $f := include "alloy.features" . | fromYaml -}}
+Grafana Alloy ({{ include "alloy.image" . }}) deployed as a {{ .Values.controller.type }} in namespace {{ .Release.Namespace }}.
+
+Enabled signals: metrics={{ $f.signals.metrics }} logs={{ $f.signals.logs }} traces={{ $f.signals.traces }} host={{ $f.signals.host }}
+Watched namespaces: {{ if $f.namespaces }}{{ join ", " $f.namespaces }}{{ else if $f.needsKubeApi }}all (rbac.scope=cluster){{ else }}none (no Kubernetes API access needed){{ end }}
+Kubernetes API token mounted: {{ if eq (toString .Values.serviceAccount.automountToken) "auto" }}{{ $f.needsKubeApi }}{{ else }}{{ .Values.serviceAccount.automountToken }}{{ end }}
+{{- if $f.otlpReceiver }}
+
+OTLP receiver (inside the cluster):
+{{- if .Values.otlp.grpc.enabled }}
+  gRPC: {{ include "alloy.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.otlp.grpc.port }}
+{{- end }}
+{{- if .Values.otlp.http.enabled }}
+  HTTP: http{{ if .Values.otlp.tls.enabled }}s{{ end }}://{{ include "alloy.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.otlp.http.port }}
+{{- end }}
+{{- end }}
+{{- if ne .Values.rbac.mode "auto" }}
+{{- $rules := include "alloy.rbacRules" . | fromYaml }}
+
+rbac.mode={{ .Values.rbac.mode }}: the chart created no RBAC.
+{{- if eq .Values.rbac.mode "manual" }}
+Grant ServiceAccount {{ .Release.Namespace }}/{{ include "alloy.serviceAccountName" . }} these rules
+(namespaces: {{ if $f.namespaces }}{{ join ", " $f.namespaces }}{{ else }}cluster-wide{{ end }}):
+namespaced:
+{{ toYaml ($rules.namespaced | default list) | indent 2 }}
+cluster:
+{{ toYaml ($rules.cluster | default list) | indent 2 }}
+{{- end }}
+{{- end }}
+{{- if and $f.destinations.mimir (not .Values.global.clusterName) .Values.enrichment.cluster }}
+
+NOTE: global.clusterName is empty, so no "cluster" label is added.
+{{- end }}
+{{- range $dest := list "mimir" "loki" "tempo" }}
+{{- if and (index $f.destinations $dest) (index $.Values $dest "tls" "insecureSkipVerify") }}
+
+WARNING: {{ $dest }}.tls.insecureSkipVerify=true disables server certificate verification.
+{{- end }}
+{{- end }}
+{{- if .Values.kubeStateMetrics.enabled }}
+
+kube-state-metrics is scraped at {{ include "alloy.ksmAddress" . }} (naming contract: docs/dependency-management.md).
+{{- end }}
+
+Check the Pod:   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+Alloy UI:        kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "alloy.fullname" . }} {{ .Values.alloy.listenPort }}

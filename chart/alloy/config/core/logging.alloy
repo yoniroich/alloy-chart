@@ -1,0 +1,4 @@
+logging {
+  level  = {{ toJson .Values.alloy.logLevel }}
+  format = {{ toJson .Values.alloy.logFormat }}
+}

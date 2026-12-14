@@ -1,0 +1,15 @@
+# Three replicas sharing scrape targets and Pod log tailing through clustering.
+controller:
+  replicas: 3
+clustering:
+  enabled: true
+podDisruptionBudget:
+  enabled: true
+metrics:
+  enabled: true
+logs:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+loki:
+  url: https://loki.example.com/loki/api/v1/push

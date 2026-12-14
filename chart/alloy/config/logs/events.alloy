@@ -1,0 +1,10 @@
+{{- $f := include "alloy.features" . | fromYaml -}}
+// Kubernetes Events (single instance only; see validation).
+loki.source.kubernetes_events "events" {
+  job_name   = "integrations/kubernetes/eventhandler"
+  log_format = "logfmt"
+  {{- if $f.namespaces }}
+  namespaces = {{ include "alloy.strList" $f.namespaces }}
+  {{- end }}
+  forward_to = [loki.process.logs_common.receiver]
+}

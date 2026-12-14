@@ -1,0 +1,7 @@
+// Shared Pod discovery. Watches only the authorized namespaces (rbac.scope)
+// and, on a DaemonSet, only Pods scheduled on this node.
+discovery.kubernetes "pods" {
+  role = "pod"
+  {{- include "alloy.namespacesBlock" . | nindent 2 }}
+  {{- include "alloy.nodeSelectorBlock" (dict "root" . "role" "pod" "field" "spec.nodeName") | nindent 2 }}
+}

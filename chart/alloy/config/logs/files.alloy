@@ -1,0 +1,13 @@
+// Custom node-local log files (DaemonSet, read-only hostPath).
+local.file_match "files" {
+  path_targets = [
+    {{- range .Values.logs.files.paths }}
+    {"__path__" = {{ toJson . }}, "job" = "integrations/node/files", "node" = sys.env("NODE_NAME")},
+    {{- end }}
+  ]
+}
+
+loki.source.file "files" {
+  targets    = local.file_match.files.targets
+  forward_to = [loki.process.logs_common.receiver]
+}

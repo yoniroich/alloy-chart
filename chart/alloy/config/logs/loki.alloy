@@ -1,0 +1,122 @@
+{{- $m := include "alloy.destinationTls" (dict "root" . "dest" "loki") | fromYaml -}}
+{{- $headers := include "alloy.headers" (dict "root" . "dest" "loki" "withTenant" false) -}}
+{{- $tenant := include "alloy.tenant" (dict "root" . "dest" "loki") -}}
+{{- $p := .Values.logs.processing -}}
+// Logs hub: every log source forwards here. Predefined processing runs once,
+// then entries are written to Loki.
+loki.process "logs_common" {
+  forward_to = [loki.write.loki.receiver]
+  {{- if $p.multiline.enabled }}
+
+  stage.multiline {
+    firstline     = {{ toJson $p.multiline.firstLineRegex }}
+    max_wait_time = {{ toJson $p.multiline.maxWaitTime }}
+  }
+  {{- end }}
+  {{- if $p.json.enabled }}
+
+  stage.json {
+    expressions = {
+      level = "level",
+      {{- if $p.json.timestampField }}
+      ts    = {{ toJson $p.json.timestampField }},
+      {{- end }}
+    }
+  }
+  {{- if $p.json.timestampField }}
+
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339"
+  }
+  {{- end }}
+  {{- end }}
+  {{- if $p.extractLogLevel.enabled }}
+
+  // Bounded level label (only well-known values are extracted).
+  stage.regex {
+    expression = "(?i)(?:level|lvl|severity)[\"']?\\s*[=:]\\s*[\"']?(?P<level>trace|debug|info|warn|warning|error|fatal|critical)\\b"
+  }
+
+  stage.template {
+    source   = "level"
+    template = "{{ "{{" }} ToLower .Value {{ "}}" }}"
+  }
+
+  stage.labels {
+    values = {
+      level = "",
+    }
+  }
+  {{- end }}
+  {{- if $p.dropDebug.enabled }}
+
+  stage.drop {
+    source     = "level"
+    expression = "(?i)^(debug|trace)$"
+  }
+  {{- end }}
+  {{- if $p.dropEmpty.enabled }}
+
+  stage.drop {
+    expression = "^\\s*$"
+  }
+  {{- end }}
+  {{- if $p.maskSensitiveData.enabled }}
+
+  stage.replace {
+    expression = {{ toJson (printf "(?i)(?:%s)[\"']?\\s*[=:]\\s*[\"']?([^\\s\"',;]+)" (join "|" $p.maskSensitiveData.keys)) }}
+    replace    = "*****"
+  }
+  {{- end }}
+  {{- if $p.traceCorrelation.enabled }}
+
+  // trace_id kept as structured metadata, never as a label (unbounded).
+  stage.regex {
+    expression = "(?i)trace_?id[\"']?\\s*[=:]\\s*[\"']?(?P<trace_id>[0-9a-f]{16,32})"
+  }
+
+  stage.structured_metadata {
+    values = {
+      trace_id = "",
+    }
+  }
+  {{- end }}
+}
+
+loki.write "loki" {
+  endpoint {
+    url            = {{ toJson .Values.loki.url }}
+    remote_timeout = {{ toJson .Values.loki.timeout }}
+    batch_wait     = {{ toJson .Values.loki.batchWait }}
+    batch_size     = {{ toJson .Values.loki.batchSize }}
+    {{- with $tenant }}
+    tenant_id      = {{ toJson . }}
+    {{- end }}
+    {{- with $headers }}
+    headers        = {{ . | nindent 4 | trim }}
+    {{- end }}
+    {{- if or .Values.global.proxy.httpProxy .Values.global.proxy.httpsProxy }}
+    proxy_from_environment = true
+    {{- end }}
+    {{- if eq $m.authType "basic" }}
+
+    basic_auth {
+      username = sys.env("LOKI_AUTH_USERNAME")
+      password = sys.env("LOKI_AUTH_PASSWORD")
+    }
+    {{- else if eq $m.authType "bearer" }}
+    bearer_token = sys.env("LOKI_AUTH_TOKEN")
+    {{- end }}
+    {{- if include "alloy.hasTlsAttrs" $m }}
+
+    tls_config {
+      {{- include "alloy.tlsAttrs" $m | nindent 6 }}
+    }
+    {{- end }}
+  }
+  {{- with include "alloy.externalLabels" . }}
+
+  {{ . }}
+  {{- end }}
+}

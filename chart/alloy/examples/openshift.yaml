@@ -1,0 +1,10 @@
+# OpenShift restricted SCC: no fixed UID/GID, OTLP exposed through an edge Route.
+openshift:
+  enabled: true
+traces:
+  enabled: true
+route:
+  enabled: true
+  host: otlp.apps.example.com
+tempo:
+  endpoint: tempo.example.com:4317

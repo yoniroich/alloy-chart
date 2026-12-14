@@ -1,0 +1,14 @@
+# One Alloy watching two namespaces: a Role + RoleBinding is created in each.
+rbac:
+  scope: selectedNamespaces
+  namespaces:
+    - frontend
+    - backend
+metrics:
+  enabled: true
+logs:
+  enabled: true
+mimir:
+  url: https://mimir.example.com/api/v1/push
+loki:
+  url: https://loki.example.com/loki/api/v1/push

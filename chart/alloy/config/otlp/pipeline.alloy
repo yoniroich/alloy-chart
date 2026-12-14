@@ -1,0 +1,299 @@
+{{- /*
+OTLP pipeline. Stages are wired automatically in a fixed, valid order:
+  all signals : memory_limiter -> k8sattributes -> resource enrichment
+  traces only : filter -> span transform -> sampling
+  all signals : batch -> exporter (traces: Tempo, metrics: Mimir hub, logs: Loki hub)
+*/ -}}
+{{- $v := .Values -}}
+{{- $f := include "alloy.features" . | fromYaml -}}
+{{- $c := $f.capabilities -}}
+{{- $t := $v.traces -}}
+{{- $o := include "alloy.otlpServerTls" . | fromYaml -}}
+
+{{- /* resource enrichment statements (only set when missing) */ -}}
+{{- $set := dict -}}
+{{- if and $v.enrichment.cluster $v.global.clusterName }}{{ $_ := set $set "k8s.cluster.name" $v.global.clusterName }}{{ end -}}
+{{- if and $v.enrichment.environment $v.global.environment }}{{ $_ := set $set "deployment.environment.name" $v.global.environment }}{{ end -}}
+{{- if eq $t.namespace.mode "release" }}{{ $_ := set $set "k8s.namespace.name" .Release.Namespace }}{{ end -}}
+{{- if eq $t.namespace.mode "static" }}{{ $_ := set $set "k8s.namespace.name" $t.namespace.value }}{{ end -}}
+{{- range $k, $val := $v.enrichment.extraAttributes }}{{ $_ := set $set $k $val }}{{ end -}}
+{{- $stmts := list -}}
+{{- range $k := keys $set | sortAlpha -}}
+{{- $stmts = append $stmts (printf "set(attributes[%s], %s) where attributes[%s] == nil" (toJson $k) (toJson (toString (index $set $k))) (toJson $k)) -}}
+{{- end -}}
+{{- if eq $t.namespace.mode "disabled" }}{{ $stmts = append $stmts "delete_key(attributes, \"k8s.namespace.name\")" }}{{ end -}}
+
+{{- /* stage lists */ -}}
+{{- $shared := list -}}
+{{- if $t.memoryLimiter.enabled }}{{ $shared = append $shared "otelcol.processor.memory_limiter.default" }}{{ end -}}
+{{- if $c.k8sAttributes }}{{ $shared = append $shared "otelcol.processor.k8sattributes.default" }}{{ end -}}
+{{- if $stmts }}{{ $shared = append $shared "otelcol.processor.transform.resource" }}{{ end -}}
+{{- $traceOnly := list -}}
+{{- if $t.filtering.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.filter.traces" }}{{ end -}}
+{{- if and $t.transform.enabled $t.transform.removeAttributes }}{{ $traceOnly = append $traceOnly "otelcol.processor.transform.spans" }}{{ end -}}
+{{- if $c.tailSampling }}{{ $traceOnly = append $traceOnly "otelcol.processor.tail_sampling.traces" }}
+{{- else if $t.sampling.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.probabilistic_sampler.traces" }}{{ end -}}
+{{- $tail := list -}}
+{{- if $t.batch.enabled }}{{ $tail = append $tail "otelcol.processor.batch.default" }}{{ end -}}
+{{- $tempoExporter := ternary "otelcol.exporter.otlphttp.tempo" "otelcol.exporter.otlp.tempo" (eq $v.tempo.protocol "http") -}}
+{{- $chains := dict -}}
+{{- if $c.otlpTraces }}{{ $_ := set $chains "traces" (concat $shared $traceOnly $tail (list $tempoExporter)) }}{{ end -}}
+{{- if $c.otlpMetrics }}{{ $_ := set $chains "metrics" (concat $shared $tail (list "otelcol.exporter.prometheus.mimir")) }}{{ end -}}
+{{- if $c.otlpLogs }}{{ $_ := set $chains "logs" (concat $shared $tail (list "otelcol.exporter.loki.loki")) }}{{ end -}}
+{{- $ctx := dict "chains" $chains -}}
+
+// Shared OTLP receiver (one receiver for every OTLP signal).
+otelcol.receiver.otlp "default" {
+  {{- range $proto := list "grpc" "http" }}
+  {{- if index $v.otlp $proto "enabled" }}
+
+  {{ $proto }} {
+    endpoint = {{ toJson (printf "0.0.0.0:%d" (int (index $v.otlp $proto "port"))) }}
+    {{- if $o.enabled }}
+
+    tls {
+      cert_file = "/etc/alloy/certs/otlp/tls.crt"
+      key_file  = "/etc/alloy/certs/otlp/tls.key"
+      {{- if $o.clientAuth }}
+      client_ca_file = "/etc/alloy/certs/otlp/ca.crt"
+      {{- end }}
+    }
+    {{- end }}
+  }
+  {{- end }}
+  {{- end }}
+
+  output {
+    {{- range $sig := list "metrics" "logs" "traces" }}
+    {{- with index $chains $sig }}
+    {{ $sig }} = [{{ first . }}.input]
+    {{- end }}
+    {{- end }}
+  }
+}
+{{- if $t.memoryLimiter.enabled }}
+
+// Uses the container memory limit (cgroup) when set.
+otelcol.processor.memory_limiter "default" {
+  check_interval         = "1s"
+  limit_percentage       = {{ int $t.memoryLimiter.limitPercentage }}
+  spike_limit_percentage = {{ int $t.memoryLimiter.spikeLimitPercentage }}
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.memory_limiter.default") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $c.k8sAttributes }}
+
+otelcol.processor.k8sattributes "default" {
+  extract {
+    metadata = [
+      "k8s.namespace.name",
+      "k8s.pod.name",
+      "k8s.pod.uid",
+      "k8s.deployment.name",
+      "k8s.node.name",
+      "k8s.container.name",
+    ]
+  }
+
+  pod_association {
+    source {
+      from = "resource_attribute"
+      name = "k8s.pod.ip"
+    }
+  }
+
+  pod_association {
+    source {
+      from = "resource_attribute"
+      name = "k8s.pod.uid"
+    }
+  }
+
+  pod_association {
+    source {
+      from = "connection"
+    }
+  }
+  {{- if or (eq (len $f.namespaces) 1) (eq $v.controller.type "daemonset") }}
+
+  filter {
+    {{- if eq (len $f.namespaces) 1 }}
+    namespace = {{ toJson (first $f.namespaces) }}
+    {{- end }}
+    {{- if eq $v.controller.type "daemonset" }}
+    node      = sys.env("NODE_NAME")
+    {{- end }}
+  }
+  {{- end }}
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.k8sattributes.default") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $stmts }}
+
+// Resource enrichment. Existing incoming attributes are preserved ("where ... == nil").
+otelcol.processor.transform "resource" {
+  error_mode = "ignore"
+  {{- range $kind := list "trace" "metric" "log" }}
+  {{- if hasKey $chains (printf "%ss" $kind) }}
+
+  {{ $kind }}_statements {
+    context    = "resource"
+    statements = [
+      {{- range $stmts }}
+      {{ toJson . }},
+      {{- end }}
+    ]
+  }
+  {{- end }}
+  {{- end }}
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.transform.resource") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $t.filtering.enabled }}
+
+// Drop health-check / metrics-endpoint spans.
+otelcol.processor.filter "traces" {
+  error_mode = "ignore"
+
+  traces {
+    span = [
+      {{- range $t.filtering.dropHttpPaths }}
+      {{ toJson (printf "attributes[\"url.path\"] == %s or attributes[\"http.target\"] == %s or attributes[\"http.route\"] == %s" (toJson .) (toJson .) (toJson .)) }},
+      {{- end }}
+    ]
+  }
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.filter.traces") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if and $t.transform.enabled $t.transform.removeAttributes }}
+
+// Remove sensitive span attributes.
+otelcol.processor.transform "spans" {
+  error_mode = "ignore"
+
+  trace_statements {
+    context    = "span"
+    statements = [
+      {{- range $t.transform.removeAttributes }}
+      {{ toJson (printf "delete_key(attributes, %s)" (toJson .)) }},
+      {{- end }}
+    ]
+  }
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.transform.spans") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $c.tailSampling }}
+
+// Tail sampling (single replica only).
+otelcol.processor.tail_sampling "traces" {
+  decision_wait = {{ toJson $t.tailSampling.decisionWait }}
+  {{- if $t.tailSampling.keepErrors }}
+
+  policy {
+    name = "errors"
+    type = "status_code"
+
+    status_code {
+      status_codes = ["ERROR"]
+    }
+  }
+  {{- end }}
+
+  policy {
+    name = "latency"
+    type = "latency"
+
+    latency {
+      threshold_ms = {{ int $t.tailSampling.latencyThresholdMs }}
+    }
+  }
+
+  policy {
+    name = "baseline"
+    type = "probabilistic"
+
+    probabilistic {
+      sampling_percentage = {{ $t.tailSampling.baselinePercentage }}
+    }
+  }
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.tail_sampling.traces") $ctx) | nindent 2 }}
+}
+{{- else if $t.sampling.enabled }}
+
+otelcol.processor.probabilistic_sampler "traces" {
+  sampling_percentage = {{ $t.sampling.percentage }}
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.probabilistic_sampler.traces") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $t.batch.enabled }}
+
+otelcol.processor.batch "default" {
+  {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.batch.default") $ctx) | nindent 2 }}
+}
+{{- end }}
+{{- if $c.otlpTraces }}
+{{- $m := include "alloy.destinationTls" (dict "root" . "dest" "tempo") | fromYaml }}
+{{- $headers := include "alloy.headers" (dict "root" . "dest" "tempo" "withTenant" true) }}
+{{- if eq $m.authType "basic" }}
+
+otelcol.auth.basic "tempo" {
+  username = sys.env("TEMPO_AUTH_USERNAME")
+  password = sys.env("TEMPO_AUTH_PASSWORD")
+}
+{{- else if eq $m.authType "bearer" }}
+
+otelcol.auth.bearer "tempo" {
+  token = sys.env("TEMPO_AUTH_TOKEN")
+}
+{{- end }}
+
+{{ $tempoExporter | replace ".tempo" "" }} "tempo" {
+  client {
+    endpoint = {{ toJson $v.tempo.endpoint }}
+    {{- if eq $v.tempo.protocol "http" }}
+    timeout  = {{ toJson $v.tempo.timeout }}
+    {{- end }}
+    {{- with $headers }}
+    headers  = {{ . | nindent 4 | trim }}
+    {{- end }}
+    {{- if ne $m.authType "none" }}
+    auth     = otelcol.auth.{{ $m.authType }}.tempo.handler
+    {{- end }}
+    {{- if $v.tempo.insecure }}
+
+    tls {
+      insecure = true
+    }
+    {{- else if include "alloy.hasTlsAttrs" $m }}
+
+    tls {
+      {{- include "alloy.tlsAttrs" $m | nindent 6 }}
+    }
+    {{- end }}
+  }
+  {{- if ne $v.tempo.protocol "http" }}
+  timeout = {{ toJson $v.tempo.timeout }}
+  {{- end }}
+
+  retry_on_failure {
+    enabled = {{ $t.retry.enabled }}
+  }
+
+  sending_queue {
+    enabled    = {{ $t.queue.enabled }}
+    queue_size = {{ int $t.queue.size }}
+  }
+}
+{{- end }}
+{{- if $c.otlpMetrics }}
+
+otelcol.exporter.prometheus "mimir" {
+  forward_to = [prometheus.relabel.metrics_common.receiver]
+}
+{{- end }}
+{{- if $c.otlpLogs }}
+
+otelcol.exporter.loki "loki" {
+  forward_to = [loki.process.logs_common.receiver]
+}
+{{- end }}

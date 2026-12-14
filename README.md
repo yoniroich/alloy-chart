@@ -1,3 +1,10 @@
-# Alloy Helm Chart — Claude Code starter
+# Alloy Helm Chart
 
-This is a planning handoff, not an installable chart. Open this folder in Claude Code and paste `START-HERE.txt`. The first session is for architecture and roadmap only. `docs/REQUIREMENTS.md` preserves the original brief and `docs/DECISIONS.md` carries the later TLS decision.
+Production-grade, feature-driven Grafana Alloy Helm chart.
+
+* Chart: [chart/alloy](chart/alloy) - start with its [README](chart/alloy/README.md)
+* Requirements: [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)
+* Decisions: [docs/DECISIONS.md](docs/DECISIONS.md)
+* Progress and executed tests: [docs/PROGRESS.md](docs/PROGRESS.md)
+
+Tests: `python3 chart/alloy/tests/run_tests.py` (needs `helm` and the `alloy` binary).

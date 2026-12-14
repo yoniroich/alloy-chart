@@ -1,0 +1,60 @@
+// Scrape the endpoints of Services annotated with prometheus.io/scrape: "true".
+discovery.kubernetes "services" {
+  role = "endpointslice"
+  {{- include "alloy.namespacesBlock" . | nindent 2 }}
+}
+
+discovery.relabel "annotated_services" {
+  targets = discovery.kubernetes.services.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_service_annotation_prometheus_io_scrape"]
+    regex         = "true"
+    action        = "keep"
+  }
+  {{- if .Values.metrics.annotationDiscovery.enabled }}
+
+  // Already scraped by Pod annotation discovery: avoid duplicates.
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+    regex         = "true"
+    action        = "drop"
+  }
+  {{- end }}
+
+  rule {
+    source_labels = ["__address__", "__meta_kubernetes_service_annotation_prometheus_io_port"]
+    regex         = "(.+?)(?::\\d+)?;(\\d+)"
+    replacement   = "$1:$2"
+    target_label  = "__address__"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_service_annotation_prometheus_io_path"]
+    regex         = "(.+)"
+    target_label  = "__metrics_path__"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_service_annotation_prometheus_io_scheme"]
+    regex         = "(https?)"
+    target_label  = "__scheme__"
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "kubernetes-services"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_service_name"]
+    target_label  = "service"
+  }
+  {{- include "alloy.k8sLabelRules" (dict "root" . "container" false) | nindent 2 }}
+}
+
+prometheus.scrape "annotated_services" {
+  targets = discovery.relabel.annotated_services.output
+  {{- include "alloy.scrapeDefaults" . | nindent 2 }}
+  {{- include "alloy.componentClustering" . | nindent 2 }}
+}
