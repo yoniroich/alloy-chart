@@ -9,3 +9,5 @@
 .vscode/
 # Test harness and fixtures are not part of the packaged chart.
 tests/
+# Keep contributor docs in the repository only.
+docs/
