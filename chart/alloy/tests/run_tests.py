@@ -873,6 +873,13 @@ SCENARIOS = [
       "kubeStateMetrics": {"enabled": True, "rbac": {"useClusterRole": False}, "releaseNamespace": True,
                            "collectors": ["pods", "deployments"]},
       "mimir": MIMIR, "loki": LOKI}, a_ns_ksm),
+    ("47b bundled KSM with other kube-state-metrics-like static targets (no false positive)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"job": "integrations/kubernetes/kube-state-metrics", "address": "kube-state-metrics.monitoring.svc:8080"},
+         {"job": "ksm-self", "address": "test-kube-state-metrics.observability.svc:8081"},
+         {"job": "other-ns", "address": "test-kube-state-metrics.other.svc:8080"},
+         {"job": "lookalike", "address": "test-kube-state-metrics-extra.observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, a_ksm_bundled),
     ("48 OTLP metrics only with trace-only processors configured",
      {"metrics": {"enabled": True, "otlp": {"enabled": True}}, "logs": {"enabled": True, "pods": {"enabled": False}, "otlp": {"enabled": True}},
       "traces": {"filtering": {"enabled": True}, "sampling": {"enabled": True, "percentage": 10}},
@@ -958,10 +965,21 @@ NEGATIVE = [
      {"controller": {"type": "daemonset"}, "traces": {"enabled": True, "tailSampling": {"enabled": True}}, "tempo": TEMPO}, "traces.tailSampling"),
     ("single-node does not lift the replica protection",
      {"controller": {"type": "statefulset", "replicas": 2, "singleNode": True}, "metrics": {"enabled": True}, "mimir": MIMIR}, "controller.singleNode"),
-    ("bundled and static kube-state-metrics",
-     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"job": "integrations/kubernetes/kube-state-metrics",
-                                                                                 "address": "kube-state-metrics.monitoring.svc:8080"}]}},
-      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "duplicate series"),
+    # kube-state-metrics duplicate detection: every DNS spelling of the bundled Service (false negatives)
+    ("bundled KSM also as static target (short name)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"address": "test-kube-state-metrics:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM also as static target (FQDN, other job name)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"job": "my-state", "address": "test-kube-state-metrics.observability.svc.cluster.local:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM also as static target (scheme, upper case)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"address": "http://Test-Kube-State-Metrics.Observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM with fullnameOverride also as static target",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"address": "ksm.observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True, "fullnameOverride": "ksm"}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
     ("namespace alias with namespace removal",
      {"traces": {"enabled": True, "namespace": {"mode": "disabled", "aliases": ["namespace"]}}, "tempo": TEMPO}, "traces.namespace.aliases"),
     ("schema: unknown controller key", {"controller": {"singlenode": True}}, "singlenode"),
@@ -1161,6 +1179,30 @@ def alloy_image(chart):
     return f"docker.io/grafana/alloy:{app}"
 
 
+class StrictLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys (PyYAML keeps the last one silently)."""
+
+
+def _strict_mapping(loader, node, deep=False):
+    keys = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in keys:
+            raise yaml.constructor.ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
+        keys.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _strict_mapping)
+
+OPTIONAL_LINE = re.compile(r"^(\s*)# (\s*(?:metrics|kubelet|cadvisor|enabled|rbac|scope|allowClusterResources|kubeStateMetrics|nodeSelector|kubernetes\.io/hostname):.*)$")
+
+
+def uncomment_optional(text):
+    """Enable the commented optional settings of an example (YAML lines only)."""
+    return "\n".join(OPTIONAL_LINE.sub(r"\1\2", line) for line in text.splitlines()) + "\n"
+
+
 def load_values(spec):
     if isinstance(spec, str):
         with open(os.path.join(CHART_DIR, spec)) as fh:
@@ -1192,6 +1234,12 @@ def main():
     for ex in sorted(os.listdir(examples_dir)):
         name = f"example {ex}"
         if args.k and args.k not in name:
+            continue
+        try:
+            with open(os.path.join(examples_dir, ex)) as fh:
+                yaml.load(fh, Loader=StrictLoader)
+        except yaml.YAMLError as e:
+            record(name, False, f"invalid YAML: {e}")
             continue
         values = load_values(f"examples/{ex}")
         p = helm_template(chart, [os.path.join(examples_dir, ex)])
@@ -1257,6 +1305,36 @@ def main():
         kb = {(d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]) for d in b.docs}
         record("multiple releases do not collide", not (ka & kb), f"collisions: {ka & kb}")
 
+    # single-node example with its optional kubelet/cAdvisor/KSM/nodeSelector settings uncommented
+    if not args.k or "single-node optional" in args.k:
+        name = "example single-node-monitoring.yaml with optional settings enabled"
+        with open(os.path.join(examples_dir, "single-node-monitoring.yaml")) as fh:
+            text = uncomment_optional(fh.read())
+        problems = []
+        try:
+            values = yaml.load(text, Loader=StrictLoader)
+        except yaml.YAMLError as e:
+            values, problems = None, [f"invalid YAML after uncommenting: {e}"]
+        if values is not None:
+            m = values.get("metrics", {})
+            if not (m.get("kubelet", {}).get("enabled") and m.get("cadvisor", {}).get("enabled")
+                    and values.get("kubeStateMetrics", {}).get("enabled") and values.get("rbac", {}).get("scope") == "cluster"
+                    and values.get("controller", {}).get("nodeSelector")):
+                problems.append(f"optional settings were not all enabled: {values}")
+            vf = write_values(tmp, "single_node_optional", text)
+            p = helm_template(chart, [vf])
+            if p.returncode != 0:
+                problems.append(p.stderr.strip()[-600:])
+            else:
+                r = Render(p.stdout)
+                problems += check_invariants(r, values, tmp, "single_node_optional", image)
+                for comp in ('prometheus.scrape "kubelet"', 'prometheus.scrape "cadvisor"',
+                             'prometheus.scrape "kube_state_metrics"', 'prometheus.exporter.unix "host"',
+                             'loki.source.kubernetes_events "events"'):
+                    if comp not in r.config:
+                        problems.append(f"missing {comp}")
+        record(name, not problems, "; ".join(problems))
+
     # local runtime checks with real Alloy processes (no cluster)
     if not args.k or "runtime" in args.k:
         for title, fn in (("runtime: log processing (level label bounded, empty lines dropped, trace_id metadata)",
@@ -1298,9 +1376,26 @@ def main():
                        HELM_REPOSITORY_CACHE=os.path.join(tmp, "empty-cache"))
             r = run(["helm", "template", "x", os.path.join(pkg, tgz), "--kube-version", KUBE_VERSION,
                      "-f", os.path.join(examples_dir, "bundled-kube-state-metrics.yaml")], env=env)
-            ok = r.returncode == 0 and "alloy/tests/" not in listing and "alloy/charts/kube-state-metrics/" in listing
-            detail = r.stderr + ("" if "alloy/tests/" not in listing else " tests/ was packaged")
-        record("offline packaging: package renders with network disabled", ok, detail)
+            files = listing.split()
+            content = []
+            if any(f.startswith("alloy/tests/") for f in files):
+                content.append("tests/ was packaged")
+            if any(f.startswith("alloy/docs/") for f in files):
+                content.append("docs/ was packaged")
+            examples = {os.path.basename(f) for f in files if f.startswith("alloy/examples/") and f.endswith(".yaml")}
+            expected = {f for f in os.listdir(examples_dir) if f.endswith(".yaml")}
+            if examples != expected:
+                content.append(f"examples/ incomplete in package: missing {sorted(expected - examples)}")
+            for required in ("alloy/Chart.yaml", "alloy/values.yaml", "alloy/values.schema.json",
+                             "alloy/README.md", "alloy/IMAGES.md", "alloy/templates/NOTES.txt",
+                             "alloy/charts/kube-state-metrics/Chart.yaml"):
+                if required not in files:
+                    content.append(f"{required} missing from package")
+            if not any(f.startswith("alloy/config/") for f in files):
+                content.append("config/ fragments missing from package")
+            ok = r.returncode == 0 and not content
+            detail = r.stderr + "; ".join(content)
+        record("offline packaging: renders offline; tests/ and docs/ excluded, examples/ included", ok, detail)
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     failed = [n for n, ok, _ in RESULTS if not ok]

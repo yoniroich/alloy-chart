@@ -8,15 +8,18 @@ python3 tests/run_tests.py            # all
 python3 tests/run_tests.py -k scenario   # subset
 ```
 
-Covers: `helm lint`; rendering of all 23 examples and 61 scenarios; `alloy fmt`
+Covers: `helm lint`; rendering of all 23 examples (strict YAML: duplicate keys
+rejected; the single-node example is also rendered with its optional settings
+uncommented) and 62 scenarios; `alloy fmt`
 (syntax) and `alloy validate` on every generated `config.alloy`; a wiring
 check on every config (no unreferenced components, every source forwards
-somewhere); JSON schema validation; kubeconform; 51 negative tests;
+somewhere); JSON schema validation; kubeconform; 54 negative tests;
 determinism; release-name collisions; disabled-module checks; image
 inventory; Secret/mount consistency; RBAC hygiene (no wildcards, no Secret
 access, no ClusterRoleBinding outside cluster scope, bindings to the right
 ServiceAccount namespace); token mounting; offline packaging (package + render
-with the network disabled).
+with the network disabled; the package must not contain `tests/` or `docs/`
+and must contain every file of `examples/`).
 
 Local runtime checks (real `alloy run` processes, synthetic inputs, no
 Kubernetes):

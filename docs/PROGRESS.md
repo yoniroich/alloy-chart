@@ -18,11 +18,11 @@
 ## Executed tests (2026-12-21, cloud container, not a cluster)
 
 Tools: Helm v3.16.4 and v4.0.0 (built from source), Alloy v1.22.0 binary, kubeconform v0.6.7, Python 3.
-`python3 chart/alloy/tests/run_tests.py`: **142/142 passed** with Helm 3.16.4 and with Helm 4.0.0 -
-helm lint; 23 examples + 61 scenarios rendered, each `config.alloy` passed `alloy fmt`, `alloy validate`
-and the wiring check (no dangling components, every source forwards); 51 negative tests; determinism;
+`python3 chart/alloy/tests/run_tests.py`: **147/147 passed** with Helm 3.16.4 and with Helm 4.0.0 (after merging origin/main) -
+helm lint; 23 examples (strict YAML, single-node example also with optional settings enabled) + 62 scenarios rendered, each `config.alloy` passed `alloy fmt`, `alloy validate`
+and the wiring check (no dangling components, every source forwards); 54 negative tests; determinism;
 release collisions; disabled modules; kubeconform on 8 combined renders (Kubernetes 1.30 schemas);
-offline packaging (helm package + render with network disabled, fixture dependency);
+offline packaging (helm package + render with network disabled, fixture dependency; tests/ and docs/ excluded, examples/ included);
 2 local runtime checks with real `alloy run` processes (log processing; Service discovery dedup + node filter).
 
 Previous run (2026-12-13, 0.1.0): 115/115.

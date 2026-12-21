@@ -77,6 +77,9 @@ Every value is documented inline in [values.yaml](values.yaml) and validated by
 
 ## Documentation
 
+The `docs/` directory is kept in the repository and is not part of the packaged
+chart (`.helmignore`); `examples/` is packaged.
+
 | Topic | Document |
 |---|---|
 | How the chart works, generated configuration | [docs/architecture.md](docs/architecture.md) |

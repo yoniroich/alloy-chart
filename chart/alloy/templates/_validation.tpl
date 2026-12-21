@@ -88,10 +88,24 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- if and $v.kubeStateMetrics.enabled (not $v.metrics.enabled) -}}
 {{- include "alloy.fail" "kubeStateMetrics.enabled: requires metrics.enabled=true (its metrics are sent through the Mimir pipeline)." -}}
 {{- end -}}
-{{- if $c.kubeStateMetrics -}}
+{{- /*
+Bundled kube-state-metrics also listed as a static target. Matches the address
+of the bundled Service only (same Service name in the release namespace and
+the same port), in any DNS spelling: <svc>, <svc>.<ns>, <svc>.<ns>.svc,
+<svc>.<ns>.svc.<cluster domain>. Other kube-state-metrics instances, other
+ports (e.g. its 8081 self-metrics) and job names are not treated as duplicates.
+Targets given by IP address cannot be recognized.
+*/ -}}
+{{- if and $c.kubeStateMetrics $v.metrics.staticTargets.enabled -}}
+{{- $svc := include "alloy.ksmServiceName" . | lower -}}
+{{- $port := toString (int (dig "service" "port" 8080 $v.kubeStateMetrics)) -}}
+{{- $hostRe := printf "^%s(\\.%s(\\.svc(\\..+)?)?)?\\.?$" (regexQuoteMeta $svc) (regexQuoteMeta (lower .Release.Namespace)) -}}
 {{- range $v.metrics.staticTargets.targets -}}
-{{- if and $v.metrics.staticTargets.enabled (or (contains "kube-state-metrics" (toString .job)) (contains "kube-state-metrics" (toString .address))) -}}
-{{- include "alloy.fail" (printf "metrics.staticTargets: target %q looks like kube-state-metrics, but kubeStateMetrics.enabled=true already scrapes the bundled instance. Use one of the two to avoid duplicate series." (toString .address)) -}}
+{{- $addr := regexReplaceAll "/.*$" (regexReplaceAll "^[a-z][a-z0-9+.-]*://" (lower (toString .address)) "") "" -}}
+{{- $host := regexReplaceAll ":[0-9]+$" $addr "" -}}
+{{- $tport := regexFind "[0-9]+$" (regexFind ":[0-9]+$" $addr) -}}
+{{- if and (regexMatch $hostRe $host) (eq $tport $port) -}}
+{{- include "alloy.fail" (printf "metrics.staticTargets: target %q is the bundled kube-state-metrics Service, which kubeStateMetrics.enabled=true already scrapes. Remove the static target or disable kubeStateMetrics to avoid duplicate series." (toString .address)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -75,5 +75,11 @@ Proceed without organizational Alloy reference configurations (official document
   and documented as shared by all OTLP signals.
 * **k8sattributes RBAC without ReplicaSets**: the Alloy v1.22 reference states
   the processor no longer watches ReplicaSets.
+* **kube-state-metrics duplicate check matches the bundled Service address**
+  (name, release namespace, port, any DNS spelling) instead of the substring
+  `kube-state-metrics` in job or address, which rejected unrelated instances
+  and missed short names, FQDNs and `fullnameOverride` names.
+* **Packaging**: `.helmignore` excludes `tests/` and `docs/` (from main);
+  `examples/` stays in the package. The offline packaging test asserts both.
 * **Chart version 0.2.0-rc.1**: behavior changes are listed in
   `chart/alloy/docs/upgrade-and-rollback.md`; no value was renamed or removed.

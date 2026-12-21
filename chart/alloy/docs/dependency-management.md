@@ -97,7 +97,13 @@ application teams only switch on signals.
   `app.kubernetes.io/name=<kubeStateMetrics.nameOverride>` and
   `app.kubernetes.io/instance=<release>`.
 * Rendering fails when `kubeStateMetrics.enabled=true` and a static target
-  whose job or address contains `kube-state-metrics` is configured.
+  points to the bundled Service: same Service name, release namespace and port
+  (8080), in any DNS spelling (`<svc>`, `<svc>.<ns>`, `<svc>.<ns>.svc`,
+  `<svc>.<ns>.svc.<cluster domain>`, with or without `http://`, any case).
+  Not treated as duplicates: another kube-state-metrics instance (other name or
+  namespace), another port of the bundled Service (for example its 8081
+  self-metrics) and job names. A target given as an IP address cannot be
+  recognized.
 * On a multi-node DaemonSet the bundled instance is rejected (it would be
   scraped once per node); use a Deployment or `controller.singleNode=true`.
 * Not detectable by the chart: another release or another Prometheus/Alloy
