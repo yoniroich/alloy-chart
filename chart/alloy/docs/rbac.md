@@ -11,10 +11,10 @@ Secret or ConfigMap access (mounting a Secret needs no API permission).
 | Shared Pod discovery (annotation/label discovery, Pod logs) | "" | pods | get, list, watch | namespaced |
 | Pod logs via API | "" | pods/log | get | namespaced |
 | Kubernetes Events | "" | events | get, list, watch | namespaced |
-| Service discovery | "" / discovery.k8s.io | services, pods / endpointslices | list, watch | namespaced |
+| Service discovery (**on by default** with metrics) | "" / discovery.k8s.io | services, pods / endpointslices | list, watch | namespaced |
 | ServiceMonitor | monitoring.coreos.com (+ core, discovery.k8s.io) | servicemonitors (+ services, endpoints, pods, endpointslices) | get, list, watch | namespaced |
 | PodMonitor | monitoring.coreos.com (+ core) | podmonitors (+ pods) | get, list, watch | namespaced |
-| k8sattributes | "" / apps | pods / replicasets | get, list, watch | namespaced |
+| k8sattributes | "" | pods | get, list, watch | namespaced (ReplicaSets are no longer watched by Alloy v1.22) |
 | Kubelet / cAdvisor | "" | nodes | get, list, watch | cluster |
 | Kubelet direct | "" | nodes/metrics | get | cluster |
 | Kubelet via API proxy | "" | nodes/proxy | get | cluster (needs `allowNodeProxy`) |
@@ -23,6 +23,30 @@ Secret or ConfigMap access (mounting a Secret needs no API permission).
 Identical apiGroup/resource pairs from different capabilities are merged and
 their verbs deduplicated. When no rule is needed, no Role/Binding is created
 and `automountServiceAccountToken` is `false`.
+
+Default permissions per signal (namespace scope, release namespace only):
+
+| Values | Role rules |
+|---|---|
+| `metrics.enabled` | pods get/list/watch; services list/watch; endpointslices list/watch |
+| `logs.enabled` | pods get/list/watch; pods/log get |
+| `logs.events.enabled` | + events get/list/watch |
+| `traces.enabled` | none (no Role, no token mounted) |
+| `metrics.serviceDiscovery.enabled=false` | removes services and endpointslices |
+
+Enabling Service discovery by default adds read access to Service objects and
+EndpointSlices (names, ports, Pod IPs) in the watched namespaces. Neither
+contains Secret data.
+
+## Verified statically vs at runtime
+
+| Verified by static rendering (tests) | Needs runtime cluster validation |
+|---|---|
+| Exact Role/ClusterRole rules per feature combination | That Alloy works with exactly these rules (no `forbidden` errors) |
+| No wildcards, no Secret/ConfigMap access, no ClusterRoleBinding outside cluster scope | k8sattributes with pods only (no ReplicaSets) |
+| One Role + RoleBinding per selected namespace, bindings to the release ServiceAccount | Prometheus Operator components (servicemonitors/podmonitors) |
+| Disabled features add no rules; no token when no rule | Kubelet `nodes/metrics` vs `nodes/proxy` on the target distribution |
+| Same namespace list for RBAC and discovery | Installer permission to create Roles in foreign namespaces |
 
 > These permissions follow the Alloy component documentation. The k8sattributes
 > and Prometheus Operator components are marked "pending integration test"

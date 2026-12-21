@@ -112,6 +112,8 @@ rule {
 }
 {{- end }}
 {{- include "alloy.k8sLabelRules" (dict "root" . "container" true) }}
+{{- include "alloy.appLabelRules" . }}
+{{- include "alloy.serviceNameRules" . }}
 rule {
   source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_container_name"]
   separator     = "/"
@@ -135,4 +137,66 @@ output {
 {{- end }}
 {{- end }}
 }
+{{- end -}}
+
+{{/*
+"app" label from standard application labels (bounded: one value per workload).
+Precedence (highest first): app.kubernetes.io/name, app, k8s-app.
+Rules run lowest precedence first so the highest non-empty value wins.
+Controlled by enrichment.app.
+*/}}
+{{- define "alloy.appLabelRules" -}}
+{{- if .Values.enrichment.app }}
+{{- range $src := list "__meta_kubernetes_pod_label_k8s_app" "__meta_kubernetes_pod_label_app" "__meta_kubernetes_pod_label_app_kubernetes_io_name" }}
+rule {
+  source_labels = [{{ toJson $src }}]
+  regex         = "(.+)"
+  target_label  = "app"
+}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+"service_name" label for Loki (Loki 3 uses it as the service identity).
+Precedence (highest first): annotation resource.opentelemetry.io/service.name,
+label app.kubernetes.io/name, label app, label k8s-app, container name.
+Controlled by enrichment.serviceName.
+*/}}
+{{- define "alloy.serviceNameRules" -}}
+{{- if .Values.enrichment.serviceName }}
+{{- range $src := list "__meta_kubernetes_pod_container_name" "__meta_kubernetes_pod_label_k8s_app" "__meta_kubernetes_pod_label_app" "__meta_kubernetes_pod_label_app_kubernetes_io_name" "__meta_kubernetes_pod_annotation_resource_opentelemetry_io_service_name" }}
+rule {
+  source_labels = [{{ toJson $src }}]
+  regex         = "(.+)"
+  target_label  = "service_name"
+}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Drop rules for the bundled kube-state-metrics dependency so that annotation
+based discovery never scrapes it a second time (it is scraped by the
+kube_state_metrics component). Input: dict root, role ("pod" | "service").
+*/}}
+{{- define "alloy.ksmDropRules" -}}
+{{- $root := .root -}}
+{{- if and $root.Values.metrics.enabled $root.Values.kubeStateMetrics.enabled }}
+{{- if eq .role "service" }}
+// Bundled kube-state-metrics is scraped by its own component.
+rule {
+  source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name"]
+  regex         = {{ toJson (printf "%s;%s" $root.Release.Namespace (include "alloy.ksmServiceName" $root)) }}
+  action        = "drop"
+}
+{{- else }}
+// Bundled kube-state-metrics is scraped by its own component.
+rule {
+  source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_label_app_kubernetes_io_instance"]
+  regex         = {{ toJson (printf "%s;%s;%s" $root.Release.Namespace ($root.Values.kubeStateMetrics.nameOverride | default "kube-state-metrics") $root.Release.Name) }}
+  action        = "drop"
+}
+{{- end }}
+{{- end }}
 {{- end -}}

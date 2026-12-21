@@ -25,7 +25,9 @@ global:
   tenantId: ""
   # Extra labels added to every Kubernetes object created by this chart.
   labels: {}
-  # Registry prefix applied to the Alloy image when image.registry is empty.
+  # Registry prefix for the Alloy image. Only used when image.registry is ""
+  # (image.registry defaults to docker.io and wins). For a private mirror set
+  # either image.registry, or this value together with image.registry: "".
   imageRegistry: ""
   # Pull secrets for the Alloy Pod, e.g. [{name: my-registry}].
   imagePullSecrets: []
@@ -54,6 +56,8 @@ fullnameOverride: ""
 # -----------------------------------------------------------------------------
 image:
   # Registry may contain extra path segments, e.g. registry.local/mirror/docker.io
+  # Precedence: image.registry (when not empty) -> global.imageRegistry -> none.
+  # Set registry: "" to use global.imageRegistry.
   registry: docker.io
   repository: grafana/alloy
   # Defaults to the chart appVersion. Never use "latest".
@@ -76,6 +80,14 @@ controller:
   type: deployment
   # Ignored for daemonset.
   replicas: 1
+  # DaemonSet only. Explicit statement that the cluster has exactly ONE node
+  # (e.g. single-node k3s). Allows the single-node combination of host metrics,
+  # Kubernetes Events, kube-state-metrics, static/blackbox/node-exporter targets,
+  # ServiceMonitors and tail sampling in one DaemonSet Pod. The chart cannot
+  # verify the node count: if a second node joins, every cluster-wide source is
+  # collected once per node (duplicates). Pin the Pod with nodeSelector below
+  # (e.g. kubernetes.io/hostname: <node>) to prevent that. See docs/single-node.md.
+  singleNode: false
   labels: {}
   annotations: {}
   # Deployment: RollingUpdate/Recreate; DaemonSet/StatefulSet: RollingUpdate/OnDelete.
@@ -303,6 +315,11 @@ enrichment:
   pod: true
   container: true
   node: true
+  # "app" label from app.kubernetes.io/name, then app, then k8s-app (Pod labels).
+  app: true
+  # Loki "service_name" label: annotation resource.opentelemetry.io/service.name,
+  # then app.kubernetes.io/name, app, k8s-app, then the container name.
+  serviceName: true
   # Static labels added to all metrics and logs (Prometheus/Loki external labels).
   extraLabels: {}
   # Static resource attributes added to OTLP telemetry (only where missing).
@@ -325,10 +342,13 @@ metrics:
   annotationDiscovery:
     enabled: true
 
-  # Services annotated with prometheus.io/scrape: "true"; their endpoints are
-  # scraped. Endpoints of Pods already selected by annotationDiscovery are skipped.
+  # Services annotated with prometheus.io/scrape: "true" (plus optional
+  # prometheus.io/port, prometheus.io/path, prometheus.io/scheme); their ready
+  # endpoints are scraped. Pods annotated themselves are left to
+  # annotationDiscovery; several Services selecting one Pod yield one target.
+  # Needs list/watch on services, endpointslices and pods in the watched namespaces.
   serviceDiscovery:
-    enabled: false
+    enabled: true
 
   # Pods selected by an explicit label selector (no annotation needed).
   podDiscovery:
@@ -500,15 +520,21 @@ logs:
 traces:
   enabled: false
 
-  # Adds k8s.* attributes from the Kubernetes API (needs pods/replicasets read).
+  # Adds k8s.* attributes from the Kubernetes API (needs pods read in the
+  # watched namespaces). Existing incoming attributes: see docs/otlp-and-tempo.md.
   kubernetesAttributes:
     enabled: false
 
-  # How k8s.namespace.name is set on incoming OTLP data (only where missing):
+  # How k8s.namespace.name is set on incoming OTLP data (only where missing).
+  # Applies to every OTLP signal (traces, metrics.otlp, logs.otlp).
   # release | static | kubernetes | passthrough | disabled
   namespace:
     mode: passthrough
     value: ""
+    # Optional extra resource attributes that receive a copy of
+    # k8s.namespace.name when they are missing, e.g. ["service.namespace"] or
+    # ["namespace"]. Existing values are never overwritten. Empty = no alias.
+    aliases: []
 
   memoryLimiter:
     enabled: true

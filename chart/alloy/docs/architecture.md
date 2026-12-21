@@ -100,3 +100,53 @@ Alloy literals. Values only known at runtime are Alloy expressions:
 generated config or chart-managed Secrets change, so Helm upgrades roll the
 Pods. No reloader sidecar is used. Changes to existing (external) Secrets do not
 change the checksum: restart the Pods after rotating them.
+
+## Metrics discovery and duplicate targets
+
+`metrics.enabled: true` turns on self-monitoring, Pod annotation discovery and
+Service annotation discovery (all in the watched namespaces only). Nothing is
+scraped without an explicit `prometheus.io/scrape: "true"` annotation (or an
+explicit `podDiscovery.labelSelector`, static target or monitor resource).
+
+| Situation | Behavior |
+|---|---|
+| Pod annotated and also behind an annotated Service | scraped once, by Pod discovery (`job="kubernetes-pods"`) |
+| Several annotated Services select the same Pod | one target: Service targets carry no per-Service label, identical targets are deduplicated by `prometheus.scrape` |
+| Pod with several container ports + `prometheus.io/port` | one target on that port |
+| Pod with several container ports, no `prometheus.io/port` | every declared port is scraped; containers without ports are skipped. Set `prometheus.io/port` |
+| Service with several ports, no `prometheus.io/port` | every Service port is scraped; Pod ports outside the Service are ignored |
+| Endpoint not ready | skipped |
+| Pod selected by `podDiscovery` and annotated | scraped by annotation discovery only |
+| Bundled kube-state-metrics Service/Pods annotated | skipped by annotation discovery; scraped by the `kube_state_metrics` component |
+| Multi-node DaemonSet | Pods are node-filtered (field selector), Service endpoints are filtered to the Pod's node |
+| ServiceMonitor/PodMonitor selecting annotated workloads | **not** deduplicated: avoid annotating workloads that also have a monitor |
+
+The deduplication of identical targets is Prometheus scrape-pool behavior. It
+was verified with a real Alloy v1.22.0 process on chart-generated relabel rules
+(`tests/run_tests.py`, "runtime: Service discovery dedup"), not on a cluster.
+
+Labels on discovered targets: `job`, `namespace`, `pod`, `node`, `app`
+(`app.kubernetes.io/name` -> `app` -> `k8s-app`), plus `container` for
+label-selected Pods; `cluster`/`environment` as external labels.
+
+## Logs: labels and processing
+
+Pod log labels: `namespace`, `pod`, `container`, `node`, `job`
+(`<namespace>/<container>`), `app`, `service_name`, `level` (when detected), and
+`cluster`/`environment` as external labels. `service_name` comes from the
+annotation `resource.opentelemetry.io/service.name`, then
+`app.kubernetes.io/name`, `app`, `k8s-app`, then the container name. Arbitrary
+Kubernetes labels and annotations are never turned into Loki labels.
+
+Default processing in `loki.process "logs_common"` (shared by every log source):
+
+1. level detection: `level=`/`lvl=`/`severity=` (key=value or JSON) with a
+   fixed set of values, normalized to `trace|debug|info|warn|error|fatal|critical`.
+   Any other value (for example `"level":"Information"`) produces no label;
+2. empty and whitespace-only lines are dropped.
+
+Nothing else is filtered by default. Optional stages: JSON extraction,
+multiline, debug dropping, masking (regex-based, best effort: it does not
+guarantee that all sensitive data is removed), trace correlation (`trace_id`
+as structured metadata, never as a label; needs Loki 3 with structured
+metadata enabled).

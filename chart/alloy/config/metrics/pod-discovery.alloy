@@ -28,6 +28,17 @@ discovery.relabel "selected_pods" {
     action        = "drop"
   }
 
+  {{- if .Values.metrics.annotationDiscovery.enabled }}
+
+  // Pods that opt in with prometheus.io/scrape are scraped by annotation discovery.
+  rule {
+    source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+    regex         = "true"
+    action        = "drop"
+  }
+  {{- end }}
+  {{- include "alloy.ksmDropRules" (dict "root" . "role" "pod") | nindent 2 }}
+
   rule {
     target_label = "__metrics_path__"
     replacement  = {{ toJson $p.path }}
@@ -42,6 +53,7 @@ discovery.relabel "selected_pods" {
     target_label = "job"
     replacement  = "kubernetes-selected-pods"
   }
+  {{- include "alloy.appLabelRules" . | nindent 2 }}
   {{- include "alloy.k8sLabelRules" (dict "root" . "container" true) | nindent 2 }}
 }
 

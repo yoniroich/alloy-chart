@@ -206,6 +206,10 @@
             "OrderedReady",
             "Parallel"
           ]
+        },
+        "singleNode": {
+          "type": "boolean",
+          "description": "DaemonSet only: the cluster has exactly one node."
         }
       },
       "additionalProperties": false
@@ -1016,6 +1020,12 @@
               "boolean"
             ]
           }
+        },
+        "app": {
+          "type": "boolean"
+        },
+        "serviceName": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -1554,6 +1564,15 @@
             },
             "value": {
               "type": "string"
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_.\\-]+$"
+              },
+              "uniqueItems": true
             }
           },
           "additionalProperties": false

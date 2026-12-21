@@ -32,9 +32,11 @@ serviceMonitor:
 podMonitor:
   - ["monitoring.coreos.com", "podmonitors", ["get", "list", "watch"], false]
   - ["", "pods", ["list", "watch"], false]
+# Alloy v1.22 derives k8s.deployment.name from the ReplicaSet name and no
+# longer watches ReplicaSets (otelcol.processor.k8sattributes reference), so
+# only Pods are needed.
 k8sAttributes:
   - ["", "pods", ["get", "list", "watch"], false]
-  - ["apps", "replicasets", ["get", "list", "watch"], false]
 nodes:
   - ["", "nodes", ["get", "list", "watch"], true]
 nodesMetrics:

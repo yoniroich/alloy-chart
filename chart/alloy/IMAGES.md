@@ -27,6 +27,11 @@ image:
   digest: sha256:<digest>      # optional, appended as @sha256:...
 ```
 
+`image.registry` defaults to `docker.io` and wins over `global.imageRegistry`;
+set `image.registry: ""` to use the global value (see
+[docs/air-gapped.md](docs/air-gapped.md#image-registry-precedence)).
+Single-node mode, Service discovery and all other 0.2.0 features add no image.
+
 ## Offline import (development default)
 
 ```bash

@@ -1,13 +1,51 @@
-# Explicit namespace scope (the default): Role + RoleBinding in the release namespace only.
+# Recommended namespace monitoring: everything an application team needs for
+# its own namespace, with namespace-scoped permissions only (Role + RoleBinding
+# in the release namespace, no cluster-scoped objects).
+#
+#   metrics: self-monitoring, annotated Pods and Services (prometheus.io/scrape)
+#   logs:    Pod logs through the Kubernetes API + Kubernetes Events
 rbac:
   scope: namespace
 metrics:
   enabled: true
-  serviceDiscovery:
-    enabled: true
 logs:
   enabled: true
+  events:
+    enabled: true        # low volume, namespace-scoped; single replica only
 mimir:
   url: https://mimir.example.com/api/v1/push
 loki:
   url: https://loki.example.com/loki/api/v1/push
+
+# kube-state-metrics, when the approved dependency is vendored into charts/
+# (see docs/dependency-management.md). The platform team can put this block in
+# its default platform values so application teams never configure it.
+#
+# kubeStateMetrics:
+#   enabled: true
+#   # The keys below are passed to the approved chart unchanged. These names
+#   # are the upstream prometheus-community ones; verify them against the
+#   # approved chart. Without them the upstream chart creates a ClusterRole and
+#   # ClusterRoleBinding and watches the whole cluster.
+#   rbac:
+#     useClusterRole: false          # Role + RoleBinding instead of ClusterRole
+#   releaseNamespace: true           # watch only the release namespace
+#   collectors:                      # namespaced resources only (secrets and
+#                                    # configmaps left out: KSM would need to list them)
+#     - cronjobs
+#     - daemonsets
+#     - deployments
+#     - endpoints
+#     - horizontalpodautoscalers
+#     - ingresses
+#     - jobs
+#     - limitranges
+#     - networkpolicies
+#     - persistentvolumeclaims
+#     - poddisruptionbudgets
+#     - pods
+#     - replicasets
+#     - replicationcontrollers
+#     - resourcequotas
+#     - services
+#     - statefulsets

@@ -20,6 +20,9 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- if not (has $type (list "deployment" "daemonset" "statefulset")) -}}
 {{- include "alloy.fail" (printf "controller.type: %q is not supported. Use deployment, daemonset or statefulset." $type) -}}
 {{- end -}}
+{{- if and $v.controller.singleNode (ne $type "daemonset") -}}
+{{- include "alloy.fail" "controller.singleNode: only applies to controller.type=daemonset. A single-replica deployment/statefulset already collects cluster-wide targets once; host metrics need a daemonset." -}}
+{{- end -}}
 
 {{- /* ---------------- destinations ---------------- */ -}}
 {{- if and $f.destinations.mimir (not $v.mimir.url) -}}
@@ -85,6 +88,13 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- if and $v.kubeStateMetrics.enabled (not $v.metrics.enabled) -}}
 {{- include "alloy.fail" "kubeStateMetrics.enabled: requires metrics.enabled=true (its metrics are sent through the Mimir pipeline)." -}}
 {{- end -}}
+{{- if $c.kubeStateMetrics -}}
+{{- range $v.metrics.staticTargets.targets -}}
+{{- if and $v.metrics.staticTargets.enabled (or (contains "kube-state-metrics" (toString .job)) (contains "kube-state-metrics" (toString .address))) -}}
+{{- include "alloy.fail" (printf "metrics.staticTargets: target %q looks like kube-state-metrics, but kubeStateMetrics.enabled=true already scrapes the bundled instance. Use one of the two to avoid duplicate series." (toString .address)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and $c.podDiscovery (not $v.metrics.podDiscovery.labelSelector) -}}
 {{- include "alloy.fail" "metrics.podDiscovery.labelSelector: required. Pods are never scraped without explicit selection." -}}
 {{- end -}}
@@ -138,8 +148,8 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and $c.events (eq $type "daemonset") -}}
-{{- include "alloy.fail" "logs.events: Kubernetes Events would be collected once per node with a daemonset. Use deployment or statefulset with one replica (or a separate release)." -}}
+{{- if and $c.events $f.perNode -}}
+{{- include "alloy.fail" "logs.events: Kubernetes Events would be collected once per node with a daemonset. Use deployment or statefulset with one replica (or a separate release), or set controller.singleNode=true on a single-node cluster." -}}
 {{- end -}}
 {{- if and $c.events $f.multiReplica -}}
 {{- include "alloy.fail" "logs.events: loki.source.kubernetes_events does not support clustering; with controller.replicas > 1 every replica would send the same events. Use one replica or a separate single-replica release for events." -}}
@@ -174,11 +184,19 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- end -}}
 {{- end -}}
 {{- if $c.tailSampling -}}
-{{- if or $f.multiReplica (eq $type "daemonset") -}}
-{{- include "alloy.fail" "traces.tailSampling: all spans of a trace must reach the same instance. Use a single replica (deployment/statefulset) or a load-balancing tier in front (not provided by this chart)." -}}
+{{- if or $f.multiReplica $f.perNode -}}
+{{- include "alloy.fail" "traces.tailSampling: all spans of a trace must reach the same instance. Use a single replica (deployment/statefulset, or a daemonset with controller.singleNode=true) or a load-balancing tier in front (not provided by this chart)." -}}
 {{- end -}}
 {{- if $v.traces.sampling.enabled -}}
 {{- include "alloy.fail" "traces.tailSampling / traces.sampling: enable only one sampling method." -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq $v.traces.namespace.mode "disabled") (not (empty $v.traces.namespace.aliases)) -}}
+{{- include "alloy.fail" "traces.namespace.aliases: cannot copy k8s.namespace.name when traces.namespace.mode=disabled removes it." -}}
+{{- end -}}
+{{- range $v.traces.namespace.aliases -}}
+{{- if eq . "k8s.namespace.name" -}}
+{{- include "alloy.fail" "traces.namespace.aliases: k8s.namespace.name is the source attribute and cannot be its own alias." -}}
 {{- end -}}
 {{- end -}}
 {{- if not (has $v.traces.namespace.mode (list "release" "static" "kubernetes" "passthrough" "disabled")) -}}
@@ -205,8 +223,8 @@ static (no lookup), so offline and GitOps rendering behave the same.
 {{- if and $v.clustering.enabled (eq $type "daemonset") -}}
 {{- include "alloy.fail" "clustering.enabled: not supported with daemonset (each node already collects its own data)." -}}
 {{- end -}}
-{{- if and (eq $type "daemonset") (or $c.blackbox $c.staticTargets $c.nodeExporter $c.kubeStateMetrics $c.serviceDiscovery $c.serviceMonitor) -}}
-{{- include "alloy.fail" "controller.type=daemonset: blackbox, static targets, node exporter targets, kube-state-metrics, service discovery and ServiceMonitors would be scraped once per node. Use a deployment/statefulset release for them." -}}
+{{- if and $f.perNode (or $c.blackbox $c.staticTargets $c.nodeExporter $c.kubeStateMetrics $c.serviceMonitor) -}}
+{{- include "alloy.fail" "controller.type=daemonset: blackbox, static targets, node exporter targets, kube-state-metrics and ServiceMonitors would be scraped once per node. Use a deployment/statefulset release for them, or set controller.singleNode=true on a single-node cluster." -}}
 {{- end -}}
 
 {{- /* ---------------- persistence ---------------- */ -}}

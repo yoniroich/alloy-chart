@@ -21,6 +21,10 @@ Usage:  {{- $f := include "alloy.features" . | fromYaml -}}
 {{- $host := $v.host.enabled | default false -}}
 {{- $type := $v.controller.type -}}
 {{- $multi := and (ne $type "daemonset") (gt (int $v.controller.replicas) 1) -}}
+{{- /* singleNode: explicit opt-in that a DaemonSet runs on exactly one node. */ -}}
+{{- $singleNode := and (eq $type "daemonset") ($v.controller.singleNode | default false) -}}
+{{- /* perNode: one instance per node, so cluster-wide targets would be duplicated. */ -}}
+{{- $perNode := and (eq $type "daemonset") (not $singleNode) -}}
 
 {{- /* ---- capabilities ---- */ -}}
 {{- $c := dict -}}
@@ -85,6 +89,8 @@ scrapes: {{ $scrapes }}
 clustering: {{ $v.clustering.enabled }}
 multiReplica: {{ $multi }}
 nodeLocal: {{ eq $type "daemonset" }}
+singleNode: {{ $singleNode }}
+perNode: {{ $perNode }}
 scope: {{ $scope }}
 namespaces: {{ toJson $namespaces }}
 needsNamespacedApi: {{ $namespacedApi }}

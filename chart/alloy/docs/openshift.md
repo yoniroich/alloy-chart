@@ -19,6 +19,7 @@ granted to the Alloy ServiceAccount by a cluster administrator:
 | `logs.pods.mode=files`, `logs.journal`, `logs.files` | hostPath volume (`logs.hostAccess.rootPath`), often SELinux context allowing reads of `/var/log` |
 | `persistence.hostPath` (DaemonSet) | hostPath volume |
 | Kubelet direct scraping | network access to node port 10250 |
+| `controller.singleNode` with `host.enabled` | same as `host.enabled` (the flag itself needs nothing) |
 
 ## Route
 

@@ -8,14 +8,26 @@ python3 tests/run_tests.py            # all
 python3 tests/run_tests.py -k scenario   # subset
 ```
 
-Covers: `helm lint`, rendering of all 22 examples and 46 scenarios
-(the 32 required scenarios included), `alloy fmt` (syntax) and
-`alloy validate` on every generated `config.alloy`, JSON schema validation,
-kubeconform, 42 negative tests, determinism, release-name collisions,
-disabled-module checks, image inventory, Secret/mount consistency, RBAC
-hygiene (no wildcards, no Secret access, no ClusterRoleBinding outside cluster
-scope, bindings to the right ServiceAccount namespace), token mounting, and
-offline packaging (package + render with the network disabled).
+Covers: `helm lint`; rendering of all 23 examples and 61 scenarios; `alloy fmt`
+(syntax) and `alloy validate` on every generated `config.alloy`; a wiring
+check on every config (no unreferenced components, every source forwards
+somewhere); JSON schema validation; kubeconform; 51 negative tests;
+determinism; release-name collisions; disabled-module checks; image
+inventory; Secret/mount consistency; RBAC hygiene (no wildcards, no Secret
+access, no ClusterRoleBinding outside cluster scope, bindings to the right
+ServiceAccount namespace); token mounting; offline packaging (package + render
+with the network disabled).
+
+Local runtime checks (real `alloy run` processes, synthetic inputs, no
+Kubernetes):
+
+* log processing: the chart's `loki.process "logs_common"` reads a file with
+  plain-text, key=value, JSON and empty lines; asserts the bounded `level`
+  label, dropped empty lines and `trace_id` as structured metadata;
+* Service discovery: the chart's relabel rules for a multi-node DaemonSet are
+  applied to synthetic EndpointSlice targets; asserts the node filter, not-ready
+  / non-Service-port / Pod-annotated exclusions and that two Services selecting
+  one Pod become one scrape target.
 
 The kube-state-metrics dependency is replaced by `tests/fixtures/kube-state-metrics`
 in a temporary copy of the chart. The fixture is excluded by `.helmignore`.
