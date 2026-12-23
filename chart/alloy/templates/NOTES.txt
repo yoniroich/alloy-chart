@@ -37,6 +37,19 @@ NOTE: global.clusterName is empty, so no "cluster" label is added.
 WARNING: {{ $dest }}.tls.insecureSkipVerify=true disables server certificate verification.
 {{- end }}
 {{- end }}
+{{- if $f.singleNode }}
+
+SINGLE-NODE MODE (controller.singleNode=true): cluster-wide sources (Events,
+kube-state-metrics, static/blackbox/node-exporter targets, ServiceMonitors,
+tail sampling) run in the DaemonSet Pod. The chart cannot check the node count.
+If another node joins the cluster, those sources are collected once per node.
+{{- if not .Values.controller.nodeSelector }}
+Recommended: pin the Pod to the node, e.g.
+  controller.nodeSelector."kubernetes\.io/hostname"=<node name>
+{{- else }}
+Scheduling is restricted by controller.nodeSelector.
+{{- end }}
+{{- end }}
 {{- if .Values.kubeStateMetrics.enabled }}
 
 kube-state-metrics is scraped at {{ include "alloy.ksmAddress" . }} (naming contract: docs/dependency-management.md).

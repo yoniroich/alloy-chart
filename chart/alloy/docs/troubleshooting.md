@@ -11,6 +11,10 @@
 | 401/403 from destination | Wrong Secret key / tenant | env vars `<DEST>_AUTH_*`; `tenantId` |
 | CreateContainerConfigError | A referenced Secret or key does not exist | `kubectl describe pod` |
 | Duplicate series / logs | Several releases collect the same namespace | Use one release per scope |
+| A Service is not scraped | Service not annotated, endpoint not ready, Pod itself annotated (then it is scraped as `job="kubernetes-pods"`), or port not part of the Service | Alloy UI -> `discovery.relabel.annotated_services` |
+| Rendering fails: "would be scraped once per node" / Events on daemonset | Cluster-wide source on a multi-node DaemonSet | Separate Deployment release, or `controller.singleNode=true` on a single-node cluster ([single-node.md](single-node.md)) |
+| Duplicate series after adding a node to a single-node cluster | `controller.singleNode=true` with more than one node | Pin with `controller.nodeSelector` or disable singleNode |
+| No `level` label on some logs | Value outside the fixed set, or no `level=`/`lvl=`/`severity=` key | Expected; see docs/architecture.md |
 | Kubelet scrape x509 error | Kubelet serving certs not signed by the cluster CA | `metrics.kubelet.insecureSkipVerify` (document the risk) or `accessMode: apiserverProxy` |
 
 Alloy UI (component graph, health, live debugging):

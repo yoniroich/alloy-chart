@@ -34,3 +34,52 @@ Proceed without organizational Alloy reference configurations (official document
 * **k8sattributes** is limited to one namespace outside cluster scope (the processor's namespace filter accepts one value).
 * **ServiceMonitor/PodMonitor CRD check** uses `.Capabilities.APIVersions` (no lookup); offline rendering passes `--api-versions` or sets `metrics.operatorCrdCheck=false`.
 * **Formatting check**: `alloy fmt` must parse the generated file; byte-identical formatting (tabs) is not enforced.
+
+## Release candidate decisions (0.2.0-rc.1, 2026-12-21)
+
+* **Service annotation discovery on by default.** `metrics.enabled` alone now
+  covers annotated Pods and annotated Services. Cost: the namespaced Role gains
+  `services` and `discovery.k8s.io/endpointslices` list/watch. Disable with
+  `metrics.serviceDiscovery.enabled=false`.
+* **Duplicate targets are avoided by identical label sets, not by a new
+  mechanism.** Service targets no longer carry a `service` label, so several
+  Services selecting one Pod produce identical targets that `prometheus.scrape`
+  deduplicates (verified with a local Alloy v1.22.0 run). Annotated Pods are
+  excluded from Service discovery and label-selected Pod discovery; not-ready
+  endpoints, Pod ports outside the Service and containers without ports (when
+  no `prometheus.io/port`) are skipped. ServiceMonitor/PodMonitor overlaps are
+  documented, not detected.
+* **Service discovery on a multi-node DaemonSet is node-local** (relabel
+  `keep` on `__meta_kubernetes_endpointslice_endpoint_node_name` =
+  `sys.env("NODE_NAME")`) instead of being rejected.
+* **`controller.singleNode`** (DaemonSet only, default false) lifts the
+  per-node duplicate protections for Events, kube-state-metrics,
+  static/blackbox/node-exporter targets, ServiceMonitors and tail sampling.
+  It is a statement, not a check (no lookup); NOTES.txt warns and recommends a
+  `nodeSelector`. Rejected on Deployments/StatefulSets so replica protections
+  stay unchanged. No new RBAC, no new image.
+* **Bundled kube-state-metrics is excluded from annotation discovery** and a
+  kube-state-metrics static target together with the bundled instance fails
+  rendering.
+* **Log labels `app` and `service_name`** from standard application labels
+  (`app.kubernetes.io/name` -> `app` -> `k8s-app`; `service_name` additionally
+  from the OTel annotation `resource.opentelemetry.io/service.name` and the
+  container name as last fallback). Switches `enrichment.app` and
+  `enrichment.serviceName` follow the existing `enrichment.*` pattern.
+* **Bounded `level` label.** Values are normalized to a fixed set; anything
+  else removes the key (verified with a local Alloy run). Previously a JSON
+  `level` field could create arbitrary label values.
+* **Optional namespace aliases for OTLP** (`traces.namespace.aliases`, default
+  empty): copy `k8s.namespace.name` into other attributes where missing. No
+  default duplication; the existing `traces.namespace` contract is unchanged
+  and documented as shared by all OTLP signals.
+* **k8sattributes RBAC without ReplicaSets**: the Alloy v1.22 reference states
+  the processor no longer watches ReplicaSets.
+* **kube-state-metrics duplicate check matches the bundled Service address**
+  (name, release namespace, port, any DNS spelling) instead of the substring
+  `kube-state-metrics` in job or address, which rejected unrelated instances
+  and missed short names, FQDNs and `fullnameOverride` names.
+* **Packaging**: `.helmignore` excludes `tests/` and `docs/` (from main);
+  `examples/` stays in the package. The offline packaging test asserts both.
+* **Chart version 0.2.0-rc.1**: behavior changes are listed in
+  `chart/alloy/docs/upgrade-and-rollback.md`; no value was renamed or removed.

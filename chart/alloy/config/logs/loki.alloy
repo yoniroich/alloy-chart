@@ -38,9 +38,12 @@ loki.process "logs_common" {
     expression = "(?i)(?:level|lvl|severity)[\"']?\\s*[=:]\\s*[\"']?(?P<level>trace|debug|info|warn|warning|error|fatal|critical)\\b"
   }
 
+  // Normalize to a fixed set (warning -> warn). Any other value, e.g. from a
+  // JSON "level" field, yields an empty result, which removes the key, so the
+  // label stays bounded.
   stage.template {
     source   = "level"
-    template = "{{ "{{" }} ToLower .Value {{ "}}" }}"
+    template = {{ toJson (`[[ $l := ToLower (print .Value) ]][[ if or (eq $l "warn") (eq $l "warning") ]]warn[[ else if or (eq $l "trace") (eq $l "debug") (eq $l "info") (eq $l "error") (eq $l "fatal") (eq $l "critical") ]][[ $l ]][[ end ]]` | replace "[[" "{{" | replace "]]" "}}") }}
   }
 
   stage.labels {

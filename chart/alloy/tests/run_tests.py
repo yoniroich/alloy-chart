@@ -20,7 +20,13 @@ temporary directory and add tests/fixtures/kube-state-metrics as charts/ entry.
 Usage:  python3 tests/run_tests.py [-k substring] [--keep]
 """
 import argparse
+import http.server
+import json
 import os
+import socket
+import threading
+import time
+import urllib.request
 import re
 import shutil
 import subprocess
@@ -119,6 +125,45 @@ def write_values(tmp, name, data):
 # generic invariants, applied to every successful render
 # ----------------------------------------------------------------------------
 COMPONENT_RE = re.compile(r'^\s*([a-z_]+(?:\.[a-z_]+)+)\s+"([^"]+)"\s*\{', re.M)
+
+
+# Components that start a pipeline: nothing references them, they push data.
+SOURCE_TYPES = {
+    "prometheus.scrape", "prometheus.operator.servicemonitors", "prometheus.operator.podmonitors",
+    "loki.source.kubernetes", "loki.source.kubernetes_events", "loki.source.file",
+    "loki.source.journal", "loki.source.syslog", "otelcol.receiver.otlp",
+}
+
+
+def component_blocks(cfg):
+    """Yield (type, label, body) for every top-level component block."""
+    for m in COMPONENT_RE.finditer(cfg):
+        if cfg.rfind("\n", 0, m.start()) + 1 != m.start() and cfg[cfg.rfind("\n", 0, m.start()) + 1:m.start()].strip():
+            continue
+        depth, i = 0, m.end() - 1
+        while i < len(cfg):
+            if cfg[i] == "{":
+                depth += 1
+            elif cfg[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        yield m.group(1), m.group(2), cfg[m.end():i]
+
+
+def check_wiring(cfg):
+    """No orphan (unreferenced) components and no source without a destination."""
+    problems = []
+    for ctype, label, body in component_blocks(cfg):
+        if ctype in SOURCE_TYPES:
+            if not re.search(r"forward_to\s*=\s*\[\s*[a-z]", body) and not re.search(r"output\s*\{[^}]*=\s*\[", body):
+                problems.append(f"{ctype} \"{label}\" forwards nowhere")
+            continue
+        ref = f"{ctype}.{label}."
+        if ref not in cfg:
+            problems.append(f"{ctype} \"{label}\" is never referenced (dangling)")
+    return problems
 
 
 def check_invariants(r: Render, values: dict, tmp: str, label: str, alloy_image: str):
@@ -227,6 +272,7 @@ def check_invariants(r: Render, values: dict, tmp: str, label: str, alloy_image:
         if comp in seen:
             problems.append(f"duplicate component {comp[0]} \"{comp[1]}\"")
         seen.add(comp)
+    problems.extend(check_wiring(cfg))
     cfg_path = os.path.join(tmp, f"{label}.alloy")
     with open(cfg_path, "w") as fh:
         fh.write(cfg)
@@ -248,20 +294,43 @@ LOKI = {"url": "https://loki.example.com/loki/api/v1/push"}
 TEMPO = {"endpoint": "tempo.example.com:4317"}
 
 
+def block(cfg, ctype, label):
+    for t, l, body in component_blocks(cfg):
+        if t == ctype and l == label:
+            return body
+    raise AssertionError(f"{ctype} \"{label}\" not found")
+
+
 def a_metrics_minimal(r):
     roles = r.kind("Role")
     assert len(roles) == 1 and roles[0]["metadata"]["namespace"] == "observability"
-    assert r.rules("Role") == [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}]
+    rules = {(x["apiGroups"][0], x["resources"][0]): x["verbs"] for x in r.rules("Role")}
+    assert rules == {("", "pods"): ["get", "list", "watch"],
+                     ("", "services"): ["list", "watch"],
+                     ("discovery.k8s.io", "endpointslices"): ["list", "watch"]}, rules
     assert not r.kind("ClusterRole")
     assert 'names = ["observability"]' in r.config
-    assert "loki.write" not in r.config and "otelcol" not in r.config
+    cfg = r.config
+    for comp in ('prometheus.exporter.self "alloy"', 'prometheus.scrape "annotated_pods"',
+                 'prometheus.scrape "annotated_services"', 'prometheus.relabel "metrics_common"',
+                 'prometheus.remote_write "mimir"'):
+        assert comp in cfg, comp
+    assert "loki." not in cfg and "otelcol" not in cfg
+    # no destructive filtering by default
+    hub = block(cfg, "prometheus.relabel", "metrics_common")
+    assert "rule" not in hub, "no metric filtering or label removal by default"
 
 
 def a_logs_minimal(r):
     res = {x["resources"][0]: x["verbs"] for x in r.rules("Role")}
     assert res == {"pods": ["get", "list", "watch"], "pods/log": ["get"]}, res
     assert "loki.source.kubernetes \"pods\"" in r.config
-    assert "prometheus.remote_write" not in r.config
+    assert "prometheus." not in r.config and "otelcol" not in r.config
+    cfg = r.config
+    for lbl in ("namespace", "pod", "container", "node", "job", "app", "service_name"):
+        assert f'target_label  = "{lbl}"' in cfg, lbl
+    assert "stage.drop" in cfg and "stage.labels" in cfg  # empty-line removal + level label
+    assert "trace_id" not in cfg.split("stage.labels")[1].split("}")[0]
 
 
 def a_traces_minimal(r):
@@ -275,6 +344,9 @@ def a_traces_minimal(r):
     assert order == sorted(order)
     assert "traces = [otelcol.processor.memory_limiter.default.input]" in cfg
     assert "discovery.kubernetes" not in cfg
+    assert "prometheus." not in cfg and "loki." not in cfg
+    assert "retry_on_failure" in cfg and "sending_queue" in cfg
+    assert not any("set(attributes" in line for line in cfg.splitlines()), "passthrough must not set attributes"
 
 
 def a_combined(r):
@@ -285,7 +357,7 @@ def a_combined(r):
     assert "otelcol.exporter.prometheus \"mimir\"" in cfg and "otelcol.exporter.loki \"loki\"" in cfg
     assert cfg.count("otelcol.receiver.otlp") == 1, "exactly one shared OTLP receiver"
     res = {x["resources"][0] for x in r.rules("Role")}
-    assert res == {"pods", "pods/log", "events"}, res
+    assert res == {"pods", "pods/log", "events", "services", "endpointslices"}, res
 
 
 def a_selected(r):
@@ -341,7 +413,7 @@ def a_static_ns(r):
 
 def a_k8s_attrs(r):
     res = {x["resources"][0] for x in r.rules("Role")}
-    assert res == {"pods", "replicasets"}, res
+    assert res == {"pods"}, res  # ReplicaSets are not watched by Alloy v1.22
     assert 'namespace = "observability"' in r.config
 
 
@@ -384,6 +456,9 @@ def a_ksm_bundled(r):
     name = svc[0]["metadata"]["name"]
     assert name == "test-kube-state-metrics", name
     assert f'"{name}.observability.svc:8080"' in r.config
+    # the bundled instance is excluded from annotation discovery (no duplicate scrape)
+    assert f'regex         = "observability;{name}"' in r.config
+    assert 'regex         = "observability;kube-state-metrics;test"' in r.config
 
 
 def a_ksm_existing(r):
@@ -533,6 +608,132 @@ def a_multi_release(r):
     pass  # handled in collision test
 
 
+def a_dedup_rules(r):
+    cfg = r.config
+    svc = block(cfg, "discovery.relabel", "annotated_services")
+    assert 'target_label  = "service"' not in svc, "per-Service label would defeat deduplication"
+    assert '"__meta_kubernetes_endpointslice_port"' in svc and 'regex         = ""' in svc
+    assert '"__meta_kubernetes_endpointslice_endpoint_conditions_ready"' in svc
+    assert '"__meta_kubernetes_pod_annotation_prometheus_io_scrape"' in svc  # annotated Pods excluded
+    assert "NODE_NAME" not in svc, "no node filter on a Deployment"
+    pods = block(cfg, "discovery.relabel", "annotated_pods")
+    assert '"__meta_kubernetes_pod_annotation_prometheus_io_port", "__meta_kubernetes_pod_container_port_number"' in pods
+    sel = block(cfg, "discovery.relabel", "selected_pods")
+    assert '"__meta_kubernetes_pod_annotation_prometheus_io_scrape"' in sel and '"drop"' in sel
+
+
+def a_ds_metrics(r):
+    assert r.controller["kind"] == "DaemonSet"
+    svc = block(r.config, "discovery.relabel", "annotated_services")
+    assert 'regex         = sys.env("NODE_NAME")' in svc, "multi-node DaemonSet must scrape only local endpoints"
+    assert 'field = "spec.nodeName=" + sys.env("NODE_NAME")' in r.config
+
+
+def a_single_node(r):
+    assert r.controller["kind"] == "DaemonSet" and "replicas" not in r.controller["spec"]
+    cfg = r.config
+    for comp in ('loki.source.kubernetes_events "events"', 'prometheus.exporter.unix "host"',
+                 'loki.source.kubernetes "pods"', 'otelcol.receiver.otlp "default"',
+                 'prometheus.scrape "annotated_services"'):
+        assert comp in cfg, comp
+    assert 'regex         = sys.env("NODE_NAME")' not in cfg, "single node: no endpoint node filter"
+    assert not r.kind("ClusterRole") and not r.kind("ClusterRoleBinding"), "no cluster-wide RBAC by default"
+    res = {x["resources"][0] for x in r.rules("Role")}
+    assert res == {"pods", "pods/log", "events", "services", "endpointslices"}, res
+    assert r.pod.get("hostNetwork") is not True and not r.container()["securityContext"].get("privileged")
+    ports = {p["name"] for p in r.container()["ports"]}
+    assert {"otlp-grpc", "otlp-http"} <= ports
+
+
+def a_single_node_full(r):
+    cfg = r.config
+    for comp in ('prometheus.scrape "kube_state_metrics"', 'prometheus.scrape "static_targets"',
+                 'prometheus.exporter.blackbox "probes"', 'prometheus.scrape "kubelet"', 'prometheus.scrape "cadvisor"',
+                 'otelcol.processor.tail_sampling "traces"', 'loki.source.kubernetes_events "events"'):
+        assert comp in cfg, comp
+    assert r.pod["nodeSelector"] == {"kubernetes.io/hostname": "node-1"}
+    assert r.one("ClusterRoleBinding")  # only because rbac.scope=cluster was set explicitly
+
+
+def a_log_labels_off(r):
+    cfg = r.config
+    assert 'target_label  = "app"' not in cfg and 'target_label  = "service_name"' not in cfg
+
+
+def a_ns_aliases(r):
+    cfg = r.config
+    assert 'set(attributes[\\"service.namespace\\"], attributes[\\"k8s.namespace.name\\"]) where attributes[\\"service.namespace\\"] == nil and attributes[\\"k8s.namespace.name\\"] != nil' in cfg
+    assert 'set(attributes[\\"namespace\\"], attributes[\\"k8s.namespace.name\\"])' in cfg
+    # release namespace is set first (only where missing), aliases afterwards
+    assert cfg.index('set(attributes[\\"k8s.namespace.name\\"], \\"observability\\")') < cfg.index('set(attributes[\\"namespace\\"]')
+    # metrics and logs OTLP share the same enrichment
+    assert "metric_statements" in cfg and "log_statements" in cfg and "trace_statements" in cfg
+
+
+def env_names(r):
+    return {e["name"] for e in r.container().get("env", [])}
+
+
+def a_system_trust(r):
+    assert not [v for v in r.pod["volumes"] if v["name"].startswith("certs-")]
+    assert "ca_file" not in r.config and "insecure_skip_verify" not in r.config
+    assert not r.kind("Secret")
+
+
+def a_dest_ca_client_cert(r):
+    vols = {v["name"]: v for v in r.pod["volumes"]}
+    loki = [s.get("secret", s.get("configMap"))["name"] for s in vols["certs-loki"]["projected"]["sources"]]
+    assert loki == ["loki-ca", "loki-client"], loki
+    mimir = [s.get("secret", s.get("configMap"))["name"] for s in vols["certs-mimir"]["projected"]["sources"]]
+    assert mimir == ["shared-ca", "mimir-client"], mimir
+    cfg = r.config
+    for d in ("mimir", "loki"):
+        assert f'ca_file   = "/etc/alloy/certs/{d}/ca.crt"' in cfg or f'ca_file = "/etc/alloy/certs/{d}/ca.crt"' in cfg
+        assert f'cert_file = "/etc/alloy/certs/{d}/tls.crt"' in cfg or f'cert_file   = "/etc/alloy/certs/{d}/tls.crt"' in cfg
+    assert "tls.key" in cfg
+
+
+def a_mixed_auth(r):
+    env = env_names(r)
+    assert {"MIMIR_AUTH_USERNAME", "MIMIR_AUTH_PASSWORD", "LOKI_AUTH_TOKEN"} <= env, env
+    assert not any(e.startswith("TEMPO_AUTH") for e in env)
+    names = {s["metadata"]["name"] for s in r.kind("Secret")}
+    assert names == {"test-alloy-loki-auth"}, names  # mimir uses an existing Secret
+    cfg = r.config
+    assert 'sys.env("MIMIR_AUTH_PASSWORD")' in cfg and 'sys.env("LOKI_AUTH_TOKEN")' in cfg
+    assert "s3cr3t" not in cfg and "tok-123" not in cfg, "credentials must not reach the ConfigMap"
+    assert '"X-Scope-OrgID" = "team-m"' in cfg and 'tenant_id      = "team-l"' in cfg
+    assert '"X-Scope-OrgID" = "team-t"' in cfg
+
+
+def a_disabled_destinations(r):
+    env = env_names(r)
+    assert not any(e.startswith(("MIMIR_", "LOKI_")) for e in env), env
+    assert not r.kind("Secret"), "disabled destinations create no Secrets"
+    assert not [v for v in r.pod["volumes"] if v["name"] in ("certs-mimir", "certs-loki")]
+    assert "remote_write" not in r.config and "loki.write" not in r.config
+
+
+def a_registry_default_wins(r):
+    assert r.container()["image"].startswith("docker.io/grafana/alloy:"), r.container()["image"]
+
+
+def a_registry_global(r):
+    img = r.container()["image"]
+    assert img.startswith("registry.example.local/mirror/grafana/alloy:"), img
+    assert all(c["image"] == img for c in r.pod.get("initContainers", []))
+
+
+def a_registry_override(r):
+    assert r.container()["image"].startswith("registry.example.local/override/grafana/alloy:")
+
+
+def a_ns_ksm(r):
+    a_ksm_bundled(r)
+    assert not r.kind("ClusterRole") and not r.kind("ClusterRoleBinding")
+    assert 'loki.source.kubernetes_events "events"' in r.config
+
+
 SCENARIOS = [
     ("01 minimal metrics", {"metrics": {"enabled": True}, "mimir": MIMIR}, a_metrics_minimal),
     ("02 minimal logs", {"logs": {"enabled": True}, "loki": LOKI}, a_logs_minimal),
@@ -551,7 +752,8 @@ SCENARIOS = [
       "metrics": {"enabled": True, "kubelet": {"enabled": True, "accessMode": "apiserverProxy"}}, "mimir": MIMIR}, a_node_proxy),
     ("08 OTLP without API permissions",
      {"metrics": {"enabled": True, "otlp": {"enabled": True}, "selfMonitoring": {"enabled": False},
-                  "annotationDiscovery": {"enabled": False}}, "mimir": MIMIR}, a_otlp_no_api),
+                  "annotationDiscovery": {"enabled": False}, "serviceDiscovery": {"enabled": False}},
+      "mimir": MIMIR}, a_otlp_no_api),
     ("09 static namespace enrichment",
      {"traces": {"enabled": True, "namespace": {"mode": "static", "value": "payments"}}, "tempo": TEMPO}, a_static_ns),
     ("10 kubernetes metadata enrichment",
@@ -616,6 +818,72 @@ SCENARIOS = [
      {"global": {"tenantId": "t1"}, "traces": {"enabled": True},
       "tempo": {"endpoint": "https://tempo.example.com:4318", "protocol": "http",
                 "auth": {"type": "basic", "username": "u", "password": "p"}}}, None),
+    ("40 metrics duplicate-target handling",
+     {"metrics": {"enabled": True, "podDiscovery": {"enabled": True, "labelSelector": "app=x"}}, "mimir": MIMIR}, a_dedup_rules),
+    ("41 multi-node daemonset metrics (node-local endpoints)",
+     {"controller": {"type": "daemonset"}, "metrics": {"enabled": True}, "mimir": MIMIR}, a_ds_metrics),
+    ("42 single-node example", "examples/single-node-monitoring.yaml", a_single_node),
+    ("42b single-node with all cluster-wide sources",
+     {"controller": {"type": "daemonset", "singleNode": True, "nodeSelector": {"kubernetes.io/hostname": "node-1"}},
+      "rbac": {"scope": "cluster", "allowClusterResources": True},
+      "metrics": {"enabled": True, "kubelet": {"enabled": True}, "cadvisor": {"enabled": True},
+                  "staticTargets": {"enabled": True, "targets": [{"job": "app", "address": "app.default.svc:8080"}]},
+                  "blackbox": {"enabled": True, "tcp": {"targets": ["db.example.com:5432"]}}},
+      "kubeStateMetrics": {"enabled": True},
+      "host": {"enabled": True, "hostAccess": {"enabled": True}},
+      "logs": {"enabled": True, "events": {"enabled": True}},
+      "traces": {"enabled": True, "tailSampling": {"enabled": True}},
+      "mimir": MIMIR, "loki": LOKI, "tempo": TEMPO}, a_single_node_full),
+    ("43 log labels can be disabled",
+     {"logs": {"enabled": True}, "enrichment": {"app": False, "serviceName": False}, "loki": LOKI}, a_log_labels_off),
+    ("44 OTLP namespace aliases (all OTLP signals)",
+     {"traces": {"enabled": True, "namespace": {"mode": "release", "aliases": ["service.namespace", "namespace"]}},
+      "metrics": {"enabled": True, "otlp": {"enabled": True}}, "logs": {"enabled": True, "otlp": {"enabled": True}},
+      "mimir": MIMIR, "loki": LOKI, "tempo": TEMPO}, a_ns_aliases),
+    ("45 TLS: system trust (no custom CA)",
+     {"metrics": {"enabled": True}, "logs": {"enabled": True}, "traces": {"enabled": True},
+      "mimir": MIMIR, "loki": LOKI, "tempo": TEMPO}, a_system_trust),
+    ("45b TLS: client certs with shared and destination-specific CA",
+     {"global": {"tls": {"caSecret": {"name": "shared-ca"}}},
+      "metrics": {"enabled": True}, "logs": {"enabled": True},
+      "mimir": dict(MIMIR, tls={"secret": {"name": "mimir-client"}}),
+      "loki": dict(LOKI, tls={"caSecret": {"name": "loki-ca"}, "secret": {"name": "loki-client"}})}, a_dest_ca_client_cert),
+    ("45c mixed authentication and tenants per destination",
+     {"global": {"tenantId": "ignored-default"},
+      "metrics": {"enabled": True}, "logs": {"enabled": True}, "traces": {"enabled": True},
+      "mimir": dict(MIMIR, tenantId="team-m", auth={"type": "basic", "existingSecret": "mimir-creds"}),
+      "loki": dict(LOKI, tenantId="team-l", auth={"type": "bearer", "token": "tok-123"}),
+      "tempo": dict(TEMPO, tenantId="team-t")}, a_mixed_auth),
+    ("45d disabled destinations create nothing",
+     {"traces": {"enabled": True}, "tempo": TEMPO,
+      "mimir": dict(MIMIR, auth={"type": "basic", "username": "u", "password": "s3cr3t"}, tls={"secret": {"create": True, "ca": "x"}}),
+      "loki": dict(LOKI, auth={"type": "bearer", "token": "tok-123"}, tls={"secret": {"name": "loki-client"}})},
+     a_disabled_destinations),
+    ("46 registry: image.registry default wins over global.imageRegistry",
+     {"global": {"imageRegistry": "registry.example.local/mirror"}, "traces": {"enabled": True}, "tempo": TEMPO},
+     a_registry_default_wins),
+    ("46b registry: global.imageRegistry with image.registry empty",
+     {"global": {"imageRegistry": "registry.example.local/mirror"}, "image": {"registry": ""},
+      "traces": {"enabled": True}, "tempo": TEMPO}, a_registry_global),
+    ("46c registry: per-image override",
+     {"global": {"imageRegistry": "registry.example.local/mirror"}, "image": {"registry": "registry.example.local/override"},
+      "traces": {"enabled": True}, "tempo": TEMPO}, a_registry_override),
+    ("47 namespace monitoring with bundled kube-state-metrics",
+     {"metrics": {"enabled": True}, "logs": {"enabled": True, "events": {"enabled": True}},
+      "kubeStateMetrics": {"enabled": True, "rbac": {"useClusterRole": False}, "releaseNamespace": True,
+                           "collectors": ["pods", "deployments"]},
+      "mimir": MIMIR, "loki": LOKI}, a_ns_ksm),
+    ("47b bundled KSM with other kube-state-metrics-like static targets (no false positive)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"job": "integrations/kubernetes/kube-state-metrics", "address": "kube-state-metrics.monitoring.svc:8080"},
+         {"job": "ksm-self", "address": "test-kube-state-metrics.observability.svc:8081"},
+         {"job": "other-ns", "address": "test-kube-state-metrics.other.svc:8080"},
+         {"job": "lookalike", "address": "test-kube-state-metrics-extra.observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, a_ksm_bundled),
+    ("48 OTLP metrics only with trace-only processors configured",
+     {"metrics": {"enabled": True, "otlp": {"enabled": True}}, "logs": {"enabled": True, "pods": {"enabled": False}, "otlp": {"enabled": True}},
+      "traces": {"filtering": {"enabled": True}, "sampling": {"enabled": True, "percentage": 10}},
+      "mimir": MIMIR, "loki": LOKI}, None),
     ("39 everything disabled renders a valid idle agent", {}, None),
 ]
 
@@ -623,7 +891,8 @@ NEGATIVE = [
     ("missing mimir url", {"metrics": {"enabled": True}}, "mimir.url"),
     ("missing loki url", {"logs": {"enabled": True}}, "loki.url"),
     ("missing tempo endpoint", {"traces": {"enabled": True}}, "tempo.endpoint"),
-    ("invalid controller", {"controller": {"type": "cronjob"}}, "controller.type"),
+    # Helm 3 reports schema paths as controller.type, Helm 4 as /controller/type.
+    ("invalid controller", {"controller": {"type": "cronjob"}}, ("controller.type", "/controller/type")),
     ("kubelet in namespace scope", {"metrics": {"enabled": True, "kubelet": {"enabled": True}}, "mimir": MIMIR}, "rbac.scope=cluster"),
     ("node proxy without approval",
      {"rbac": {"scope": "cluster", "allowClusterResources": True},
@@ -683,8 +952,217 @@ NEGATIVE = [
     ("schema: invalid rbac scope", {"rbac": {"scope": "everything"}}, "scope"),
     ("schema: latest tag", {"image": {"tag": "latest"}}, "tag"),
     ("invalid scrape interval", {"metrics": {"enabled": True, "scrapeInterval": "30 seconds"}, "mimir": MIMIR}, "metrics.scrapeInterval"),
+    ("single-node on a deployment", {"controller": {"singleNode": True}}, "controller.singleNode"),
+    ("ksm on multi-node daemonset",
+     {"controller": {"type": "daemonset"}, "metrics": {"enabled": True}, "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "singleNode"),
+    ("static targets on multi-node daemonset",
+     {"controller": {"type": "daemonset"}, "metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"address": "a:1"}]}},
+      "mimir": MIMIR}, "once per node"),
+    ("servicemonitor on multi-node daemonset",
+     {"controller": {"type": "daemonset"}, "metrics": {"enabled": True, "serviceMonitor": {"enabled": True}, "operatorCrdCheck": False},
+      "mimir": MIMIR}, "once per node"),
+    ("tail sampling on multi-node daemonset",
+     {"controller": {"type": "daemonset"}, "traces": {"enabled": True, "tailSampling": {"enabled": True}}, "tempo": TEMPO}, "traces.tailSampling"),
+    ("single-node does not lift the replica protection",
+     {"controller": {"type": "statefulset", "replicas": 2, "singleNode": True}, "metrics": {"enabled": True}, "mimir": MIMIR}, "controller.singleNode"),
+    # kube-state-metrics duplicate detection: every DNS spelling of the bundled Service (false negatives)
+    ("bundled KSM also as static target (short name)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"address": "test-kube-state-metrics:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM also as static target (FQDN, other job name)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"job": "my-state", "address": "test-kube-state-metrics.observability.svc.cluster.local:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM also as static target (scheme, upper case)",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [
+         {"address": "http://Test-Kube-State-Metrics.Observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("bundled KSM with fullnameOverride also as static target",
+     {"metrics": {"enabled": True, "staticTargets": {"enabled": True, "targets": [{"address": "ksm.observability.svc:8080"}]}},
+      "kubeStateMetrics": {"enabled": True, "fullnameOverride": "ksm"}, "mimir": MIMIR}, "bundled kube-state-metrics Service"),
+    ("namespace alias with namespace removal",
+     {"traces": {"enabled": True, "namespace": {"mode": "disabled", "aliases": ["namespace"]}}, "tempo": TEMPO}, "traces.namespace.aliases"),
+    ("schema: unknown controller key", {"controller": {"singlenode": True}}, "singlenode"),
     ("otlp tls without secret", {"traces": {"enabled": True}, "tempo": TEMPO, "otlp": {"tls": {"enabled": True}}}, "otlp.tls.secret.name"),
 ]
+
+
+# ----------------------------------------------------------------------------
+# local runtime checks: run real Alloy processes on chart-generated components
+# (no Kubernetes; synthetic inputs). They prove the behavior of relabel and
+# log-processing rules, not cluster integration.
+# ----------------------------------------------------------------------------
+def free_port():
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def rendered_config(chart, values, tmp, name):
+    vf = write_values(tmp, name, values)
+    p = helm_template(chart, [vf])
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr)
+    return Render(p.stdout).config
+
+
+def alloy_run(cfg_text, tmp, name, env_extra=None, seconds=12, until=None):
+    path = os.path.join(tmp, f"{name}.runtime.alloy")
+    with open(path, "w") as fh:
+        fh.write(cfg_text)
+    port = free_port()
+    env = dict(os.environ, **(env_extra or {}))
+    proc = subprocess.Popen(["alloy", "run", path, f"--server.http.listen-addr=127.0.0.1:{port}",
+                             f"--storage.path={os.path.join(tmp, name + '.data')}", "--disable-reporting"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    out = []
+    reader = threading.Thread(target=lambda: out.extend(iter(proc.stdout.readline, "")), daemon=True)
+    reader.start()
+    deadline = time.time() + seconds
+    result = None
+    try:
+        while time.time() < deadline:
+            time.sleep(0.5)
+            if proc.poll() is not None:
+                break
+            if until:
+                result = until(port, "".join(out))
+                if result:
+                    break
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return result, "".join(out)
+
+
+def runtime_log_processing(chart, tmp):
+    cfg = rendered_config(chart, {"logs": {"enabled": True, "processing": {"json": {"enabled": True},
+                                                                           "traceCorrelation": {"enabled": True}}},
+                                  "loki": LOKI}, tmp, "rt_logs")
+    hub = "loki.process \"logs_common\" {" + block(cfg, "loki.process", "logs_common") + "}"
+    hub = hub.replace("forward_to = [loki.write.loki.receiver]", "forward_to = [loki.echo.out.receiver]")
+    log = os.path.join(tmp, "rt_in.log")
+    lines = [
+        "plain text line without level",
+        '2024-01-01 level=INFO msg="hello"',
+        '{"level":"Warning","msg":"json warn"}',
+        '{"level":"Information","msg":"json level outside the fixed set"}',
+        '{"severity":"ERROR","msg":"x","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}',
+        "   ",
+        "time=1 lvl=debug msg=dbg",
+    ]
+    with open(log, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    test_cfg = hub + f"""
+loki.echo "out" {{}}
+local.file_match "f" {{
+  path_targets = [{{"__path__" = {json.dumps(log)}, "job" = "t"}}]
+}}
+loki.source.file "f" {{
+  targets    = local.file_match.f.targets
+  forward_to = [loki.process.logs_common.receiver]
+}}
+"""
+    _, out = alloy_run(test_cfg, tmp, "rt_logs", until=lambda port, o: o.count("component_id=loki.echo.out") >= 6)
+    entries = [l for l in out.splitlines() if "component_id=loki.echo.out" in l]
+    problems = []
+
+    def find(text):
+        return next((l for l in entries if text in l), None)
+    if len(entries) != 6:
+        problems.append(f"expected 6 entries (empty line dropped), got {len(entries)}")
+    expect = {"plain text line": None, "msg=\\\"hello\\\"": "info", "json warn": "warn",
+              "outside the fixed set": None, "trace_id": "error", "msg=dbg": "debug"}
+    for text, level in expect.items():
+        line = find(text)
+        if line is None:
+            problems.append(f"missing entry {text}")
+            continue
+        labels = re.search(r'labels="(\{[^"]*?\})"', line.replace('\\"', "'"))
+        lbl = labels.group(1) if labels else ""
+        got = re.search(r"level='([a-z]+)'", lbl)
+        if (got.group(1) if got else None) != level:
+            problems.append(f"{text}: level label {got.group(1) if got else None}, expected {level}")
+        if "trace_id" in lbl:
+            problems.append("trace_id became a label")
+    tl = find("trace_id")
+    if tl and "structured_metadata=" not in tl or (tl and "4bf92f3577b34da6a3ce929d0e0e4736" not in tl.split("structured_metadata=")[-1]):
+        problems.append("trace_id not kept as structured metadata")
+    return problems
+
+
+class _Counter(http.server.BaseHTTPRequestHandler):
+    hits = 0
+
+    def do_GET(self):
+        type(self).hits += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"rt_up 1\n")
+
+    def log_message(self, *a):
+        pass
+
+
+def runtime_service_dedup(chart, tmp):
+    """Chart relabel rules for Service discovery on a multi-node DaemonSet,
+    applied by a real Alloy process to synthetic EndpointSlice targets."""
+    cfg = rendered_config(chart, {"controller": {"type": "daemonset"}, "metrics": {"enabled": True}, "mimir": MIMIR},
+                          tmp, "rt_svc")
+    body = block(cfg, "discovery.relabel", "annotated_services")
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Counter)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def target(svc, node, ready="true", es_port=str(port), svc_scrape="true", pod_scrape=""):
+        t = {"__address__": f"127.0.0.1:{port}", "__meta_kubernetes_namespace": "observability",
+             "__meta_kubernetes_service_name": svc, "__meta_kubernetes_pod_name": "app-1",
+             "__meta_kubernetes_pod_node_name": node, "__meta_kubernetes_endpointslice_endpoint_node_name": node,
+             "__meta_kubernetes_endpointslice_endpoint_conditions_ready": ready,
+             "__meta_kubernetes_endpointslice_port": es_port,
+             "__meta_kubernetes_service_annotation_prometheus_io_scrape": svc_scrape,
+             "__meta_kubernetes_service_annotation_prometheus_io_port": str(port),
+             "__meta_kubernetes_pod_annotation_prometheus_io_scrape": pod_scrape,
+             "__meta_kubernetes_pod_label_app_kubernetes_io_name": "app"}
+        return "{" + ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in t.items()) + "}"
+    targets = [target("svc-a", "n1"), target("svc-b", "n1"),          # two Services, same Pod: one scrape
+               target("svc-c", "n2"),                                  # other node: skipped on n1
+               target("svc-d", "n1", ready="false"),                   # not ready
+               target("svc-e", "n1", es_port=""),                      # container port not in the Service
+               target("svc-f", "n1", svc_scrape=""),                   # Service not annotated
+               target("svc-g", "n1", pod_scrape="true")]               # Pod annotated: left to Pod discovery
+    body = re.sub(r"targets = discovery\.kubernetes\.services\.targets",
+                  "targets = [\n    " + ",\n    ".join(targets) + ",\n  ]", body)
+    test_cfg = ("discovery.relabel \"annotated_services\" {" + body + "}\n"
+                "prometheus.scrape \"annotated_services\" {\n"
+                "  targets         = discovery.relabel.annotated_services.output\n"
+                "  scrape_interval = \"1s\"\n  scrape_timeout  = \"500ms\"\n  forward_to      = []\n}\n")
+
+    def probe(aport, _):
+        try:
+            comp = json.load(urllib.request.urlopen(f"http://127.0.0.1:{aport}/api/v0/web/components/discovery.relabel.annotated_services", timeout=2))
+            met = urllib.request.urlopen(f"http://127.0.0.1:{aport}/metrics", timeout=2).read().decode()
+        except Exception:  # noqa: BLE001
+            return None
+        m = re.search(r'^prometheus_target_scrape_pool_targets\{[^}]*\} (\d+)', met, re.M)
+        if not m or _Counter.hits < 3:
+            return None
+        out = next(e for e in comp["exports"] if e["name"] == "output")["value"]["value"]
+        return len(out), int(m.group(1))
+    res, log = alloy_run(test_cfg, tmp, "rt_svc", env_extra={"NODE_NAME": "n1"}, seconds=20, until=probe)
+    srv.shutdown()
+    if not res:
+        return [f"no result from Alloy: {log[-400:]}"]
+    problems = []
+    if res[0] != 2:
+        problems.append(f"relabel kept {res[0]} targets, expected 2 (svc-a, svc-b)")
+    if res[1] != 1:
+        problems.append(f"scrape pool has {res[1]} targets, expected 1 (deduplicated)")
+    return problems
 
 
 def prepare_chart(tmp):
@@ -699,6 +1177,30 @@ def alloy_image(chart):
     with open(os.path.join(chart, "Chart.yaml")) as fh:
         app = yaml.safe_load(fh)["appVersion"]
     return f"docker.io/grafana/alloy:{app}"
+
+
+class StrictLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys (PyYAML keeps the last one silently)."""
+
+
+def _strict_mapping(loader, node, deep=False):
+    keys = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in keys:
+            raise yaml.constructor.ConstructorError(None, None, f"duplicate key {key!r}", key_node.start_mark)
+        keys.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _strict_mapping)
+
+OPTIONAL_LINE = re.compile(r"^(\s*)# (\s*(?:metrics|kubelet|cadvisor|enabled|rbac|scope|allowClusterResources|kubeStateMetrics|nodeSelector|kubernetes\.io/hostname):.*)$")
+
+
+def uncomment_optional(text):
+    """Enable the commented optional settings of an example (YAML lines only)."""
+    return "\n".join(OPTIONAL_LINE.sub(r"\1\2", line) for line in text.splitlines()) + "\n"
 
 
 def load_values(spec):
@@ -732,6 +1234,12 @@ def main():
     for ex in sorted(os.listdir(examples_dir)):
         name = f"example {ex}"
         if args.k and args.k not in name:
+            continue
+        try:
+            with open(os.path.join(examples_dir, ex)) as fh:
+                yaml.load(fh, Loader=StrictLoader)
+        except yaml.YAMLError as e:
+            record(name, False, f"invalid YAML: {e}")
             continue
         values = load_values(f"examples/{ex}")
         p = helm_template(chart, [os.path.join(examples_dir, ex)])
@@ -773,7 +1281,8 @@ def main():
             continue
         vf = write_values(tmp, re.sub(r"\W", "_", full), values)
         p = helm_template(chart, [vf])
-        ok = p.returncode != 0 and expect in (p.stderr + p.stdout)
+        alternatives = expect if isinstance(expect, tuple) else (expect,)
+        ok = p.returncode != 0 and any(e in (p.stderr + p.stdout) for e in alternatives)
         record(full, ok, f"rc={p.returncode} expected '{expect}' in: {(p.stderr or p.stdout).strip()[-500:]}")
 
     # disabled modules create nothing
@@ -795,6 +1304,48 @@ def main():
         ka = {(d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]) for d in a.docs}
         kb = {(d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]) for d in b.docs}
         record("multiple releases do not collide", not (ka & kb), f"collisions: {ka & kb}")
+
+    # single-node example with its optional kubelet/cAdvisor/KSM/nodeSelector settings uncommented
+    if not args.k or "single-node optional" in args.k:
+        name = "example single-node-monitoring.yaml with optional settings enabled"
+        with open(os.path.join(examples_dir, "single-node-monitoring.yaml")) as fh:
+            text = uncomment_optional(fh.read())
+        problems = []
+        try:
+            values = yaml.load(text, Loader=StrictLoader)
+        except yaml.YAMLError as e:
+            values, problems = None, [f"invalid YAML after uncommenting: {e}"]
+        if values is not None:
+            m = values.get("metrics", {})
+            if not (m.get("kubelet", {}).get("enabled") and m.get("cadvisor", {}).get("enabled")
+                    and values.get("kubeStateMetrics", {}).get("enabled") and values.get("rbac", {}).get("scope") == "cluster"
+                    and values.get("controller", {}).get("nodeSelector")):
+                problems.append(f"optional settings were not all enabled: {values}")
+            vf = write_values(tmp, "single_node_optional", text)
+            p = helm_template(chart, [vf])
+            if p.returncode != 0:
+                problems.append(p.stderr.strip()[-600:])
+            else:
+                r = Render(p.stdout)
+                problems += check_invariants(r, values, tmp, "single_node_optional", image)
+                for comp in ('prometheus.scrape "kubelet"', 'prometheus.scrape "cadvisor"',
+                             'prometheus.scrape "kube_state_metrics"', 'prometheus.exporter.unix "host"',
+                             'loki.source.kubernetes_events "events"'):
+                    if comp not in r.config:
+                        problems.append(f"missing {comp}")
+        record(name, not problems, "; ".join(problems))
+
+    # local runtime checks with real Alloy processes (no cluster)
+    if not args.k or "runtime" in args.k:
+        for title, fn in (("runtime: log processing (level label bounded, empty lines dropped, trace_id metadata)",
+                           runtime_log_processing),
+                          ("runtime: Service discovery dedup + node-local filter on a DaemonSet",
+                           runtime_service_dedup)):
+            try:
+                problems = fn(chart, tmp)
+            except Exception as e:  # noqa: BLE001
+                problems = [f"{type(e).__name__}: {e}"]
+            record(title, not problems, "; ".join(problems))
 
     # kubeconform (optional)
     if shutil.which("kubeconform") and (not args.k or "kubeconform" in args.k):
@@ -825,9 +1376,26 @@ def main():
                        HELM_REPOSITORY_CACHE=os.path.join(tmp, "empty-cache"))
             r = run(["helm", "template", "x", os.path.join(pkg, tgz), "--kube-version", KUBE_VERSION,
                      "-f", os.path.join(examples_dir, "bundled-kube-state-metrics.yaml")], env=env)
-            ok = r.returncode == 0 and "alloy/tests/" not in listing and "alloy/charts/kube-state-metrics/" in listing
-            detail = r.stderr + ("" if "alloy/tests/" not in listing else " tests/ was packaged")
-        record("offline packaging: package renders with network disabled", ok, detail)
+            files = listing.split()
+            content = []
+            if any(f.startswith("alloy/tests/") for f in files):
+                content.append("tests/ was packaged")
+            if any(f.startswith("alloy/docs/") for f in files):
+                content.append("docs/ was packaged")
+            examples = {os.path.basename(f) for f in files if f.startswith("alloy/examples/") and f.endswith(".yaml")}
+            expected = {f for f in os.listdir(examples_dir) if f.endswith(".yaml")}
+            if examples != expected:
+                content.append(f"examples/ incomplete in package: missing {sorted(expected - examples)}")
+            for required in ("alloy/Chart.yaml", "alloy/values.yaml", "alloy/values.schema.json",
+                             "alloy/README.md", "alloy/IMAGES.md", "alloy/templates/NOTES.txt",
+                             "alloy/charts/kube-state-metrics/Chart.yaml"):
+                if required not in files:
+                    content.append(f"{required} missing from package")
+            if not any(f.startswith("alloy/config/") for f in files):
+                content.append("config/ fragments missing from package")
+            ok = r.returncode == 0 and not content
+            detail = r.stderr + "; ".join(content)
+        record("offline packaging: renders offline; tests/ and docs/ excluded, examples/ included", ok, detail)
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     failed = [n for n, ok, _ in RESULTS if not ok]

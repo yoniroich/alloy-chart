@@ -4,7 +4,7 @@
 
 | Item | Value | Status |
 |---|---|---|
-| Chart version | `0.1.0` | Independent of everything below |
+| Chart version | `0.2.0-rc.1` | Independent of everything below |
 | Alloy appVersion | `v1.22.0` | Development default, pending approval. All rendered configs pass `alloy validate` of v1.22.0 |
 | Minimum Alloy | `v1.9.0` | First release with `alloy validate` (used by the init container) |
 | kube-state-metrics chart | `0.0.0` placeholder | Supplied by the platform team |
@@ -25,16 +25,19 @@ run `tests/run_tests.py` with that `alloy` binary.
 | OTLP receiver, traces, OTLP metrics/logs | yes | yes | yes | Tail sampling: single replica only |
 | Pod logs via API | yes | yes | yes (node-filtered) | >1 replica needs clustering |
 | Pod logs from files, journal, custom files | no | no | yes | `logs.hostAccess.enabled` |
-| Kubernetes Events | 1 replica | 1 replica | no | Not clusterable |
+| Kubernetes Events | 1 replica | 1 replica | only `singleNode` | Not clusterable |
 | Annotation / label Pod discovery | yes | yes | yes (node-filtered) | >1 replica needs clustering |
-| Service discovery, ServiceMonitor/PodMonitor | yes | yes | no | |
+| Service discovery | yes | yes | yes (endpoints on own node) | On by default |
+| ServiceMonitor/PodMonitor | yes | yes | only `singleNode` | |
 | Kubelet / cAdvisor | yes | yes | yes (own node) | `rbac.scope=cluster` |
-| kube-state-metrics, blackbox, static targets, node exporters | yes | yes | no | Would be scraped once per node |
+| kube-state-metrics, blackbox, static targets, node exporters | yes | yes | only `singleNode` | Would be scraped once per node |
+| Tail sampling | 1 replica | 1 replica | only `singleNode` | |
 | Host metrics (unix exporter) | no | no | yes | `host.hostAccess.enabled` |
 | Clustering | yes | yes | no | |
 | Persistence | 1 replica (PVC) | volumeClaimTemplates | `persistence.hostPath` | |
 
-Combinations marked "no" fail rendering with an explanation.
+Combinations marked "no" fail rendering with an explanation. `singleNode` is
+`controller.singleNode=true`, see [single-node.md](single-node.md).
 
 ## Feature compatibility with RBAC scope
 

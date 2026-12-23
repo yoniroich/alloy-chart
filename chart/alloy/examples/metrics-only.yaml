@@ -1,4 +1,5 @@
-# Metrics: Alloy self-monitoring + annotated Pods in the release namespace.
+# Metrics: Alloy self-monitoring + Pods and Services annotated with
+# prometheus.io/scrape: "true" in the release namespace.
 metrics:
   enabled: true
 mimir:

@@ -5,15 +5,18 @@ You switch on predefined capabilities with booleans and give the destination URL
 The chart builds the Alloy pipelines, least-privilege RBAC, Secrets, mounts,
 ports and destinations for you.
 
-> Status: development release `0.1.0`. Image tags are development defaults
-> pending organizational approval (see [IMAGES.md](IMAGES.md)). Runtime
-> behavior has not yet been verified on a cluster; see
-> [docs/testing.md](docs/testing.md) for what is verified statically.
+> Status: release candidate `0.2.0-rc.1` for integration testing. Image tags
+> are development defaults pending organizational approval (see
+> [IMAGES.md](IMAGES.md)). Runtime behavior has not yet been verified on a
+> cluster; see [docs/testing.md](docs/testing.md) for what is verified
+> statically and with local Alloy runs. Start with
+> [docs/integration-checklist.md](docs/integration-checklist.md).
 
 ## Quick start
 
-Metrics only (Alloy self-monitoring + Pods annotated with `prometheus.io/scrape: "true"`
-in the release namespace):
+Metrics only (Alloy self-monitoring + Pods and Services annotated with
+`prometheus.io/scrape: "true"` in the release namespace, with namespace/pod/node/app
+labels, written to Mimir):
 
 ```yaml
 metrics:
@@ -22,7 +25,8 @@ mimir:
   url: https://mimir.example.com/api/v1/push
 ```
 
-Logs only (Pod logs of the release namespace through the Kubernetes API):
+Logs only (Pod logs of the release namespace through the Kubernetes API, with
+namespace/pod/container/node/app/service_name/level labels, empty lines dropped):
 
 ```yaml
 logs:
@@ -53,8 +57,8 @@ helm install alloy ./alloy -n observability -f my-values.yaml
 
 | Value | What the chart builds |
 |---|---|
-| `metrics.enabled` | Mimir remote write, self-monitoring, annotated Pod discovery |
-| `metrics.serviceDiscovery` / `podDiscovery` / `serviceMonitor` / `podMonitor` | Extra discovery methods (deduplicated) |
+| `metrics.enabled` | Mimir remote write, self-monitoring, annotated Pod and Service discovery (deduplicated) |
+| `metrics.podDiscovery` / `serviceMonitor` / `podMonitor` | Extra discovery methods |
 | `metrics.kubelet` / `metrics.cadvisor` | Node metrics through the kubelet (cluster scope only) |
 | `kubeStateMetrics.enabled` | Deploys the approved kube-state-metrics chart and scrapes it |
 | `metrics.blackbox` | HTTP/HTTPS/TCP/DNS probes with the embedded blackbox exporter |
@@ -63,6 +67,7 @@ helm install alloy ./alloy -n observability -f my-values.yaml
 | `logs.enabled` | Loki write + Pod logs (API by default, or node files) |
 | `logs.events` / `journal` / `files` / `syslog` | Additional log sources |
 | `host.enabled` | Node metrics with the embedded unix exporter (DaemonSet) |
+| `controller.singleNode` | One DaemonSet Pod on a single-node cluster collects everything ([docs/single-node.md](docs/single-node.md)) |
 | `clustering.enabled` | Distributes scraping and API log tailing across replicas |
 | `persistence.enabled` | Persistent storage for the WAL and positions |
 
@@ -72,10 +77,16 @@ Every value is documented inline in [values.yaml](values.yaml) and validated by
 
 ## Documentation
 
+The `docs/` directory is kept in the repository and is not part of the packaged
+chart (`.helmignore`); `examples/` is packaged.
+
 | Topic | Document |
 |---|---|
 | How the chart works, generated configuration | [docs/architecture.md](docs/architecture.md) |
+| Integration checklist for the internal environment | [docs/integration-checklist.md](docs/integration-checklist.md) |
 | Feature, controller and version compatibility | [docs/compatibility.md](docs/compatibility.md) |
+| Single-node clusters (k3s) | [docs/single-node.md](docs/single-node.md) |
+| OTLP pipeline, namespace attributes, Tempo | [docs/otlp-and-tempo.md](docs/otlp-and-tempo.md) |
 | RBAC permission matrix and namespace-scoped monitoring | [docs/rbac.md](docs/rbac.md) |
 | TLS, credentials and Secret management | [docs/tls-and-secrets.md](docs/tls-and-secrets.md) |
 | kube-state-metrics dependency | [docs/dependency-management.md](docs/dependency-management.md) |
@@ -87,6 +98,22 @@ Every value is documented inline in [values.yaml](values.yaml) and validated by
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Adding a new capability | [docs/adding-capabilities.md](docs/adding-capabilities.md) |
 | Tests and integration test plan | [docs/testing.md](docs/testing.md) |
+
+## Examples
+
+| Scenario | File |
+|---|---|
+| Metrics only / logs only / traces only | `metrics-only.yaml`, `logs-only.yaml`, `traces-only.yaml` |
+| Combined telemetry | `combined-telemetry.yaml` |
+| Namespace monitoring (recommended, incl. Events, optional kube-state-metrics) | `namespace-monitoring.yaml` |
+| Multi-namespace / cluster-wide | `multi-namespace.yaml`, `cluster-monitoring.yaml` |
+| Single-node cluster | `single-node-monitoring.yaml` |
+| Air-gapped | `air-gapped.yaml` |
+| Existing / generated Secrets | `existing-secrets.yaml`, `generated-secrets.yaml` |
+| Shared CA + mutual TLS | `mutual-tls.yaml` |
+| Existing / bundled kube-state-metrics | `existing-kube-state-metrics.yaml`, `bundled-kube-state-metrics.yaml` |
+| Full advanced monitoring | `full-monitoring.yaml` |
+| Others | `events-only`, `daemonset`, `host-monitoring`, `blackbox-monitoring`, `clustering`, `statefulset`, `openshift`, `existing-rbac` |
 
 ## Advanced customization
 

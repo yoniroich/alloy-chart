@@ -22,6 +22,10 @@ OTLP pipeline. Stages are wired automatically in a fixed, valid order:
 {{- $stmts = append $stmts (printf "set(attributes[%s], %s) where attributes[%s] == nil" (toJson $k) (toJson (toString (index $set $k))) (toJson $k)) -}}
 {{- end -}}
 {{- if eq $t.namespace.mode "disabled" }}{{ $stmts = append $stmts "delete_key(attributes, \"k8s.namespace.name\")" }}{{ end -}}
+{{- /* optional namespace aliases: copy k8s.namespace.name where the alias is missing */ -}}
+{{- range $alias := $t.namespace.aliases | default list -}}
+{{- $stmts = append $stmts (printf "set(attributes[%s], attributes[\"k8s.namespace.name\"]) where attributes[%s] == nil and attributes[\"k8s.namespace.name\"] != nil" (toJson $alias) (toJson $alias)) -}}
+{{- end -}}
 
 {{- /* stage lists */ -}}
 {{- $shared := list -}}
@@ -29,10 +33,10 @@ OTLP pipeline. Stages are wired automatically in a fixed, valid order:
 {{- if $c.k8sAttributes }}{{ $shared = append $shared "otelcol.processor.k8sattributes.default" }}{{ end -}}
 {{- if $stmts }}{{ $shared = append $shared "otelcol.processor.transform.resource" }}{{ end -}}
 {{- $traceOnly := list -}}
-{{- if $t.filtering.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.filter.traces" }}{{ end -}}
-{{- if and $t.transform.enabled $t.transform.removeAttributes }}{{ $traceOnly = append $traceOnly "otelcol.processor.transform.spans" }}{{ end -}}
+{{- if and $c.otlpTraces $t.filtering.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.filter.traces" }}{{ end -}}
+{{- if and $c.otlpTraces $t.transform.enabled $t.transform.removeAttributes }}{{ $traceOnly = append $traceOnly "otelcol.processor.transform.spans" }}{{ end -}}
 {{- if $c.tailSampling }}{{ $traceOnly = append $traceOnly "otelcol.processor.tail_sampling.traces" }}
-{{- else if $t.sampling.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.probabilistic_sampler.traces" }}{{ end -}}
+{{- else if and $c.otlpTraces $t.sampling.enabled }}{{ $traceOnly = append $traceOnly "otelcol.processor.probabilistic_sampler.traces" }}{{ end -}}
 {{- $tail := list -}}
 {{- if $t.batch.enabled }}{{ $tail = append $tail "otelcol.processor.batch.default" }}{{ end -}}
 {{- $tempoExporter := ternary "otelcol.exporter.otlphttp.tempo" "otelcol.exporter.otlp.tempo" (eq $v.tempo.protocol "http") -}}
@@ -149,7 +153,7 @@ otelcol.processor.transform "resource" {
   {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.transform.resource") $ctx) | nindent 2 }}
 }
 {{- end }}
-{{- if $t.filtering.enabled }}
+{{- if and $c.otlpTraces $t.filtering.enabled }}
 
 // Drop health-check / metrics-endpoint spans.
 otelcol.processor.filter "traces" {
@@ -165,7 +169,7 @@ otelcol.processor.filter "traces" {
   {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.filter.traces") $ctx) | nindent 2 }}
 }
 {{- end }}
-{{- if and $t.transform.enabled $t.transform.removeAttributes }}
+{{- if and $c.otlpTraces $t.transform.enabled $t.transform.removeAttributes }}
 
 // Remove sensitive span attributes.
 otelcol.processor.transform "spans" {
@@ -218,7 +222,7 @@ otelcol.processor.tail_sampling "traces" {
   }
   {{- include "alloy.otlpOutput" (merge (dict "id" "otelcol.processor.tail_sampling.traces") $ctx) | nindent 2 }}
 }
-{{- else if $t.sampling.enabled }}
+{{- else if and $c.otlpTraces $t.sampling.enabled }}
 
 otelcol.processor.probabilistic_sampler "traces" {
   sampling_percentage = {{ $t.sampling.percentage }}

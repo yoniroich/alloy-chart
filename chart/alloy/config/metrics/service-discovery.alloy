@@ -1,4 +1,14 @@
-// Scrape the endpoints of Services annotated with prometheus.io/scrape: "true".
+{{- $f := include "alloy.features" . | fromYaml -}}
+// Scrape the ready endpoints of Services annotated with prometheus.io/scrape: "true".
+// Optional: prometheus.io/port, prometheus.io/path, prometheus.io/scheme.
+//
+// Duplicate handling:
+// * Pods that carry prometheus.io/scrape: "true" themselves are left to Pod
+//   annotation discovery.
+// * No per-Service label is added, so several Services selecting the same Pod
+//   (and several Service ports rewritten to one prometheus.io/port) produce
+//   identical targets, which prometheus.scrape deduplicates.
+// * Pod container ports that are not part of the Service are ignored.
 discovery.kubernetes "services" {
   role = "endpointslice"
   {{- include "alloy.namespacesBlock" . | nindent 2 }}
@@ -12,6 +22,19 @@ discovery.relabel "annotated_services" {
     regex         = "true"
     action        = "keep"
   }
+
+  // Only ports that belong to the Service.
+  rule {
+    source_labels = ["__meta_kubernetes_endpointslice_port"]
+    regex         = ""
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_endpointslice_endpoint_conditions_ready"]
+    regex         = "false"
+    action        = "drop"
+  }
   {{- if .Values.metrics.annotationDiscovery.enabled }}
 
   // Already scraped by Pod annotation discovery: avoid duplicates.
@@ -21,6 +44,16 @@ discovery.relabel "annotated_services" {
     action        = "drop"
   }
   {{- end }}
+  {{- if $f.perNode }}
+
+  // DaemonSet: every node scrapes only the endpoints running on it.
+  rule {
+    source_labels = ["__meta_kubernetes_endpointslice_endpoint_node_name"]
+    regex         = sys.env("NODE_NAME")
+    action        = "keep"
+  }
+  {{- end }}
+  {{- include "alloy.ksmDropRules" (dict "root" . "role" "service") | nindent 2 }}
 
   rule {
     source_labels = ["__address__", "__meta_kubernetes_service_annotation_prometheus_io_port"]
@@ -45,11 +78,7 @@ discovery.relabel "annotated_services" {
     target_label = "job"
     replacement  = "kubernetes-services"
   }
-
-  rule {
-    source_labels = ["__meta_kubernetes_service_name"]
-    target_label  = "service"
-  }
+  {{- include "alloy.appLabelRules" . | nindent 2 }}
   {{- include "alloy.k8sLabelRules" (dict "root" . "container" false) | nindent 2 }}
 }
 

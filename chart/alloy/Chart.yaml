@@ -7,7 +7,7 @@ description: >-
 type: application
 # Chart version (independent from the Alloy appVersion and from the
 # kube-state-metrics dependency version).
-version: 0.1.0
+version: 0.2.0-rc.1
 # Development default, pending organizational image approval (see IMAGES.md).
 appVersion: "v1.22.0"
 kubeVersion: ">=1.25.0-0"
